@@ -1,14 +1,12 @@
 # @liry24/igdb
 
-Type-safe, zero-dependency IGDB v4 API client for Node.js 22+ and Web runtimes.
+Type-safe, zero-dependency IGDB API client for Node.js and Web runtimes.
 
 ## Install
 
 ```sh
-npm install @liry24/igdb --save-prefix='~'
+npm i @liry24/igdb
 ```
-
-Major versions track the IGDB API (`v4` → `4.x`). Minor releases may include breaking changes, so pinning with `~` is recommended.
 
 ## Usage
 
@@ -17,8 +15,7 @@ Create a client on the server with Twitch credentials (tokens are acquired, cach
 ```ts
 import { createIgdbClient } from '@liry24/igdb'
 
-const igdb = createIgdbClient({ clientId, clientSecret })
-// or: createIgdbClient({ clientId, accessToken })
+const igdb = createIgdbClient({ clientId, clientSecret /* or accessToken */ })
 
 const games = await igdb.query('games').fields('id', 'name', 'slug', 'cover.image_id').search('Zelda').limit(10)
 ```
@@ -49,7 +46,11 @@ import { createIgdbClient } from '@liry24/igdb'
 import { createIgdbEmulator } from '@liry24/igdb/emulator'
 
 const igdb = createIgdbClient({ emulator: createIgdbEmulator() })
-const games = await igdb.query('games').fields('id', 'slug', 'name', 'cover.image_id').search('sf6').limit(10)
+const games = await igdb
+    .query('games')
+    .fields('id', 'slug', 'name', 'cover.image_id')
+    .search('sf6')
+    .limit(10)
 ```
 
 Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customize fixtures or inject `IgdbError` failures. Loading it with `await import('@liry24/igdb/emulator')` splits the emulator and fixtures into a separate on-demand chunk instead of bundling them into the main entry.
