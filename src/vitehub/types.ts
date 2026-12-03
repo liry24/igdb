@@ -1,0 +1,242 @@
+import type { IgdbEmulatorOptions } from '../emulator.js'
+import type { IgdbEmulator, IgdbErrorPhase, IgdbTokenCache } from '../index.js'
+
+/** Minimal structural representation of ViteHub's `SecretEnv<T>` so consumers do not require Node/ViteHub ambient types. */
+export interface ViteHubSecretLike<T = string> {
+    unseal(): T
+}
+
+/** A plain string or a ViteHub `SecretEnv<string>`. */
+export type MaybeSecretString = string | ViteHubSecretLike
+
+/** Minimal structural KV handle compatible with `vite-hub/kv` (`KVStorage`). */
+export interface ViteHubKvLike {
+    get<T = unknown>(key: string): Promise<readonly [unknown, T | null | undefined]>
+    set(key: string, value: unknown, options?: { ttl?: number }): Promise<readonly [unknown, unknown?]>
+    delete(key: string): Promise<readonly [unknown, unknown?]>
+    store?(name: string): ViteHubKvLike
+}
+
+/** Structural equivalent of `@vite-hub/env`'s `EnvSourceContext`. */
+export interface IgdbEnvSourceContext {
+    build: {
+        timestamp: () => string
+    }
+    env: Record<string, string | undefined>
+    git: {
+        branch: () => Promise<string>
+        commit: (options?: { short?: boolean }) => Promise<string>
+        tag: () => Promise<string | undefined>
+    }
+    mode: 'build' | 'runtime'
+    packageJson: () => Promise<Record<string, unknown>>
+    rootDir: string
+}
+
+/** Structural equivalent of `@vite-hub/env`'s `EnvSource`. */
+export type IgdbEnvSource =
+    | {
+          kind: 'custom'
+          label: string
+          resolver: (context: IgdbEnvSourceContext) => unknown
+          serializable: false
+      }
+    | {
+          kind: 'env'
+          label: string
+          name: string
+          names?: string[]
+          canonical?: string | false
+          serializable: true
+      }
+    | {
+          kind: 'git-branch'
+          label: 'git:branch'
+          serializable: true
+      }
+    | {
+          kind: 'git-commit'
+          label: 'git:commit'
+          serializable: true
+          short?: boolean
+      }
+    | {
+          kind: 'git-tag'
+          label: 'git:tag'
+          serializable: true
+      }
+    | {
+          kind: 'build-timestamp'
+          label: 'build:timestamp'
+          serializable: true
+      }
+    | {
+          kind: 'package-json'
+          label: string
+          path: string
+          serializable: true
+      }
+    | {
+          key: string
+          kind: 'provider'
+          label: 'provider'
+          provider: string
+          serializable: true
+      }
+
+/** Structural equivalent of `@vite-hub/env`'s `EnvVariableDeclaration`. */
+export interface IgdbEnvVariableDeclaration {
+    kind: 'env-variable'
+    required: boolean
+    secret: boolean
+    schema: unknown
+    default?: unknown
+    description?: string
+    source?: IgdbEnvSource
+    type?: string
+}
+
+/** Env declaration group returned by `igdbEnv()`. */
+export interface IgdbEnvDeclarationMap {
+    [key: string]: IgdbEnvVariableDeclaration
+    clientId: IgdbEnvVariableDeclaration
+    clientSecret: IgdbEnvVariableDeclaration
+}
+
+/** Custom host environment variable names for `igdbEnv()`. */
+export interface IgdbEnvSources {
+    readonly clientId?: string | readonly string[] | undefined
+    readonly clientSecret?: string | readonly string[] | undefined
+    readonly emulator?: string | readonly string[] | undefined
+}
+
+/** Options accepted by `igdbEnv()`. */
+export interface IgdbEnvOptions {
+    /** Make Twitch credentials optional at startup so dev/test can boot without secrets. Default: `true`. */
+    readonly optional?: boolean | undefined
+    /** Include the boolean `emulator` env declaration (`IGDB_USE_EMULATOR`). Default: `true`. */
+    readonly emulator?: boolean | undefined
+    /** Override host environment variable names. */
+    readonly sources?: IgdbEnvSources | undefined
+}
+
+/** Error codes produced by `@liry24/igdb/vitehub`. */
+export type IgdbViteHubErrorCode =
+    | 'IGDB_CONFIG_MISSING'
+    | 'IGDB_AUTH_FAILED'
+    | 'IGDB_RATE_LIMITED'
+    | 'IGDB_UPSTREAM_ERROR'
+    | 'IGDB_NETWORK_ERROR'
+    | 'IGDB_TIMEOUT'
+    | 'IGDB_ABORTED'
+
+/** In-memory diagnostic payload per IGDB ViteHub error code. */
+export interface IgdbErrorDataMap {
+    readonly IGDB_CONFIG_MISSING: { readonly envKey?: string }
+    readonly IGDB_AUTH_FAILED: { readonly status?: number }
+    readonly IGDB_RATE_LIMITED: { readonly status: 429; readonly retryAfter?: number }
+    readonly IGDB_UPSTREAM_ERROR: { readonly status?: number }
+    readonly IGDB_NETWORK_ERROR: { readonly phase: IgdbErrorPhase }
+    readonly IGDB_TIMEOUT: { readonly phase: IgdbErrorPhase }
+    readonly IGDB_ABORTED: { readonly phase: IgdbErrorPhase }
+}
+
+/** Serializable diagnostic JSON shape matching `nostics`' `DiagnosticJSON`. */
+export interface IgdbResultErrorJSON<TCode extends IgdbViteHubErrorCode = IgdbViteHubErrorCode> {
+    name: TCode
+    code: TCode
+    why: string
+    fix: string | undefined
+    docs: string | undefined
+    sources?: string[]
+    cause?: unknown
+    data: IgdbErrorDataMap[TCode]
+    stack?: string
+}
+
+/** Result error returned by `@liry24/igdb/vitehub`, compatible with `vite-hub/runtime`'s `ResultError` and `toResponse()`. */
+export type IgdbResultError<TCode extends IgdbViteHubErrorCode = IgdbViteHubErrorCode> =
+    TCode extends IgdbViteHubErrorCode
+        ? Error & {
+              readonly code: TCode
+              readonly name: TCode
+              readonly why: string
+              readonly fix?: string
+              readonly docs?: string
+              readonly status?: number
+              readonly data: IgdbErrorDataMap[TCode]
+              toJSON(): IgdbResultErrorJSON<TCode>
+          }
+        : never
+
+/** `[error, data]` tuple returned by `@liry24/igdb/vitehub` queries. */
+export type IgdbResult<TData, TCode extends IgdbViteHubErrorCode = IgdbViteHubErrorCode> =
+    | [error: IgdbResultError<TCode>, data: undefined]
+    | [error: undefined, data: TData]
+
+/** Resolved IGDB credential group read from `useServerEnv()` or custom env selectors. */
+export interface IgdbResolvedEnv {
+    readonly clientId?: string | undefined
+    readonly clientSecret?: MaybeSecretString | undefined
+    readonly accessToken?: MaybeSecretString | undefined
+    readonly emulator?: boolean | undefined
+}
+
+/** Options for `createKvTokenCache()`. */
+export interface KvTokenCacheOptions {
+    /** Explicit `vite-hub/kv` handle or named KV store string. Defaults to the default `kv` export from `vite-hub/kv`. */
+    readonly kv?: ViteHubKvLike | string | undefined
+    /** Optional prefix prepended to `@liry24/igdb`'s derived SHA-256 token cache key. Default: `''`. */
+    readonly prefix?: string | undefined
+    /**
+     * In-memory L1 cache placed in front of KV:
+     * - `true` (default): shared bounded L1 cache per KV store and prefix
+     * - `false`: read and write KV directly without L1
+     * - `IgdbTokenCache`: custom L1 cache
+     */
+    readonly memory?: boolean | IgdbTokenCache | undefined
+    /** Minimum TTL in seconds passed to `kv.set()`. Default: `60` (Cloudflare Workers KV floor). */
+    readonly minTtlSeconds?: number | undefined
+    /** Fall back to fresh authentication when KV reads/writes fail instead of rejecting. Default: `true`. */
+    readonly failOpen?: boolean | undefined
+    /** Callback invoked when a KV operation returns an error tuple or throws. */
+    readonly onError?: ((error: unknown, operation: 'get' | 'set' | 'delete') => void) | undefined
+}
+
+/** Options accepted by `useIgdb()`. */
+export interface ViteHubIgdbOptions {
+    /** Explicit Twitch/IGDB Client ID (overrides server env). */
+    readonly clientId?: string | undefined
+    /** Explicit Twitch/IGDB Client Secret or `SecretEnv<string>` (overrides server env). */
+    readonly clientSecret?: MaybeSecretString | undefined
+    /** Explicit Twitch/IGDB Access Token or `SecretEnv<string>` (overrides server env). */
+    readonly accessToken?: MaybeSecretString | undefined
+    /** Server env group key under `useServerEnv()` (default `'igdb'`), an object, or a selector function. */
+    readonly env?: string | IgdbResolvedEnv | (() => IgdbResolvedEnv | undefined) | undefined
+    /**
+     * KV token cache configuration used in `clientSecret` mode:
+     * - `true` / omitted: default `vite-hub/kv` with L1 memory cache
+     * - `false`: disable KV (uses `@liry24/igdb`'s built-in memory/workerd cache)
+     * - `string`: named KV store (`kv.store(name)`)
+     * - `ViteHubKvLike`: explicit KV handle
+     * - `KvTokenCacheOptions`: full cache customization
+     */
+    readonly kv?: boolean | string | ViteHubKvLike | KvTokenCacheOptions | undefined
+    /** Explicit `IgdbTokenCache` override (cannot be combined with `kv` other than `false` or `undefined`). */
+    readonly tokenCache?: IgdbTokenCache | undefined
+    /**
+     * Emulator behavior:
+     * - `'auto'` (default): use live API when credentials exist; fall back to `@liry24/igdb/emulator` in dev/test; return `IGDB_CONFIG_MISSING` in production.
+     * - `true`: always use `@liry24/igdb/emulator` (lazy dynamic import).
+     * - `false`: never use the emulator.
+     * - `IgdbEmulator`: use the supplied emulator instance.
+     * - `IgdbEmulatorOptions`: create an emulator with these options (lazy dynamic import).
+     */
+    readonly emulator?: 'auto' | boolean | IgdbEmulator | IgdbEmulatorOptions | undefined
+    /** Default request timeout in milliseconds. */
+    readonly timeoutMs?: number | undefined
+    /** Custom `fetch` implementation. */
+    readonly fetch?: typeof globalThis.fetch | undefined
+    /** Override dev/test environment detection used by `emulator: 'auto'`. */
+    readonly dev?: boolean | undefined
+}

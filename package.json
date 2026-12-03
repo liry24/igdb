@@ -38,6 +38,10 @@
         "./emulator": {
             "types": "./dist/emulator.d.ts",
             "default": "./dist/emulator.js"
+        },
+        "./vitehub": {
+            "types": "./dist/vitehub.d.ts",
+            "default": "./dist/vitehub.js"
         }
     },
     "publishConfig": {
@@ -63,14 +67,28 @@
     },
     "devDependencies": {
         "@types/node": "^26.6.11",
-        "oxfmt": "^0.80.0",
-        "oxlint": "^1.95.0",
+        "@vite-hub/kv": "^0.7.0",
+        "oxfmt": "^0.81.0",
+        "oxlint": "^1.96.0",
         "oxlint-tsgolint": "7.0.2009",
         "taze": "^21.3.0",
-        "tsdown": "^0.23.7",
-        "tsrs": "7.1.0-beta.tsrs5",
-        "vite": "^8.4.0",
+        "tsdown": "^0.23.8",
+        "tsrs": "7.1.0-beta.tsrs9",
+        "vite": "^8.4.1",
+        "vite-hub": "^0.7.0",
         "vitest": "^5.1.2"
+    },
+    "peerDependencies": {
+        "@vite-hub/kv": ">=0.7.0",
+        "vite-hub": ">=0.7.0"
+    },
+    "peerDependenciesMeta": {
+        "@vite-hub/kv": {
+            "optional": true
+        },
+        "vite-hub": {
+            "optional": true
+        }
     },
     "engines": {
         "node": ">=22"

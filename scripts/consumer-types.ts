@@ -1,9 +1,17 @@
-// Compiled against package.json exports and dist/index.d.ts + dist/emulator.d.ts, never src/*.
+// Compiled against package.json exports and dist/index.d.ts + dist/emulator.d.ts + dist/vitehub.d.ts, never src/*.
 // This file is checked in both NodeNext and Bundler mode without @types/node.
 import { and, arrayOverlaps, createIgdbClient, createMemoryTokenCache, desc, eq, gte } from '@liry24/igdb'
 import type { Endpoint, Game, IgdbEmulator, IgdbToken, IgdbTokenCache } from '@liry24/igdb'
 import { createIgdbEmulator, defaultEmulatorAliases, defaultEmulatorDataset } from '@liry24/igdb/emulator'
 import type { EmulatorDataset, IgdbEmulatorOptions, IgdbEmulatorQueryContext } from '@liry24/igdb/emulator'
+import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb } from '@liry24/igdb/vitehub'
+import type {
+    IgdbEnvDeclarationMap,
+    IgdbResult,
+    IgdbResultError,
+    ViteHubIgdbClient,
+    ViteHubKvLike,
+} from '@liry24/igdb/vitehub'
 
 const fetchMock: typeof fetch = async () => new Response('[]', { headers: { 'Content-Type': 'application/json' } })
 
@@ -109,3 +117,47 @@ createIgdbClient({ emulator, accessToken: 'consumer-token' })
 
 // @ts-expect-error emulator cannot be combined with fetch.
 createIgdbClient({ emulator, fetch: fetchMock })
+
+// @liry24/igdb/vitehub consumer checks
+const declaredEnv: IgdbEnvDeclarationMap = igdbEnv({ optional: true })
+void declaredEnv
+
+const mockKvHandle: ViteHubKvLike = {
+    get: async () => [undefined, null],
+    set: async () => [undefined, undefined],
+    delete: async () => [undefined, undefined],
+}
+const kvTokenCache: IgdbTokenCache = createKvTokenCache({ kv: mockKvHandle, prefix: 'consumer:' })
+const hubClient: ViteHubIgdbClient = useIgdb({ emulator: true, tokenCache: undefined, kv: false })
+const hubQuery = hubClient
+    .query('games')
+    .fields('name', 'cover.image_id')
+    .where((game) => eq(game.id, 191692))
+    .limit(1)
+const hubResult = await hubQuery
+const [hubError, hubRows] = hubResult
+if (hubError) {
+    const checked: IgdbResultError = hubError
+    if (igdbErrors.IGDB_RATE_LIMITED.is(checked)) {
+        const delay: number | undefined = checked.data.retryAfter
+        void delay
+    }
+} else {
+    type HubRow = (typeof hubRows)[number]
+    const firstHubRow: HubRow | undefined = hubRows[0]
+    const coverId: string | undefined = firstHubRow?.cover?.image_id
+    void coverId
+}
+export type HubResultType = Expect<
+    Equal<typeof hubResult, IgdbResult<{ id: number; name?: string; cover?: { id: number; image_id?: string } }[]>>
+>
+void kvTokenCache
+
+// @ts-expect-error Unknown endpoints are rejected on useIgdb().
+hubClient.query('not_an_endpoint')
+
+// @ts-expect-error Nested field names are checked against the endpoint on useIgdb().
+hubClient.query('games').fields('cover.not_a_field')
+
+// @ts-expect-error Search is rejected on non-searchable endpoints in useIgdb().
+hubClient.query('covers').search('zelda')

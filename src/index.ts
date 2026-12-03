@@ -31,4 +31,4 @@ export {
     type IgdbTokenCache,
     type RequestOptions,
 } from './transport.js'
-export type { EndpointFields, QueryResult } from './types.js'
+export type { EndpointFields, QueryResult, ValidateFields } from './types.js'

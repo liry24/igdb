@@ -1,0 +1,533 @@
+import { SecretEnv } from 'vite-hub/env'
+import { toResponse } from 'vite-hub/runtime'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { createIgdbEmulator } from '../src/emulator.js'
+import { createIgdbClient, createMemoryTokenCache, eq, IgdbError } from '../src/index.js'
+import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb, type ViteHubKvLike } from '../src/vitehub.js'
+
+const { mockServerEnvState, mockDefaultKvState } = vi.hoisted(() => ({
+    mockServerEnvState: {
+        resolver: (): Record<string, unknown> => {
+            throw new Error('ENV_NOT_GENERATED')
+        },
+    },
+    mockDefaultKvState: {
+        handle: undefined as
+            | {
+                  get<T = unknown>(key: string): Promise<readonly [unknown, T | null | undefined]>
+                  set(key: string, value: unknown, options?: { ttl?: number }): Promise<readonly [unknown, unknown?]>
+                  delete(key: string): Promise<readonly [unknown, unknown?]>
+                  store?(name: string): unknown
+              }
+            | undefined,
+    },
+}))
+
+vi.mock('vite-hub/env', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('vite-hub/env')>()
+    return {
+        ...actual,
+        useServerEnv: () => mockServerEnvState.resolver(),
+    }
+})
+
+vi.mock('vite-hub/kv', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('vite-hub/kv')>()
+    return {
+        ...actual,
+        get kv() {
+            return mockDefaultKvState.handle ?? actual.kv
+        },
+    }
+})
+
+const tokenUrl = 'https://id.twitch.tv/oauth2/token'
+const secretValue = 'super-secret-value'
+
+function tokenResponse(value = 'token', seconds = 3600): Response {
+    return Response.json({ access_token: value, expires_in: seconds, token_type: 'bearer' })
+}
+
+interface MockKvState {
+    readonly kv: ViteHubKvLike
+    readonly data: Map<string, unknown>
+    readonly getCalls: string[]
+    readonly setCalls: { key: string; value: unknown; ttl?: number | undefined }[]
+    readonly deleteCalls: string[]
+    readonly namedStores: string[]
+}
+
+function createMockKv(
+    options: {
+        getError?: unknown
+        setError?: unknown
+        deleteError?: unknown
+        throwOn?: 'get' | 'set' | 'delete'
+    } = {},
+): MockKvState {
+    const data = new Map<string, unknown>()
+    const getCalls: string[] = []
+    const setCalls: { key: string; value: unknown; ttl?: number | undefined }[] = []
+    const deleteCalls: string[] = []
+    const namedStores: string[] = []
+
+    const handle: ViteHubKvLike = {
+        async get<T = unknown>(key: string): Promise<readonly [unknown, T | null | undefined]> {
+            getCalls.push(key)
+            if (options.throwOn === 'get') throw new Error('KV get boom')
+            if (options.getError !== undefined) return [options.getError, undefined]
+            return [undefined, (data.get(key) as T | undefined) ?? null]
+        },
+        async set(key: string, value: unknown, opts?: { ttl?: number }): Promise<readonly [unknown, unknown?]> {
+            setCalls.push({ key, value, ttl: opts?.ttl })
+            if (options.throwOn === 'set') throw new Error('KV set boom')
+            if (options.setError !== undefined) return [options.setError, undefined]
+            data.set(key, value)
+            return [undefined, undefined]
+        },
+        async delete(key: string): Promise<readonly [unknown, unknown?]> {
+            deleteCalls.push(key)
+            if (options.throwOn === 'delete') throw new Error('KV delete boom')
+            if (options.deleteError !== undefined) return [options.deleteError, undefined]
+            data.delete(key)
+            return [undefined, undefined]
+        },
+        store(name: string): ViteHubKvLike {
+            namedStores.push(name)
+            return handle
+        },
+    }
+
+    return { kv: handle, data, getCalls, setCalls, deleteCalls, namedStores }
+}
+
+afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    mockServerEnvState.resolver = () => {
+        throw new Error('ENV_NOT_GENERATED')
+    }
+    mockDefaultKvState.handle = undefined
+})
+
+describe('igdbEnv()', () => {
+    it('declares optional clientId, secret clientSecret, and boolean emulator by default', () => {
+        const declarations = igdbEnv()
+        expect(declarations.clientId.kind).toBe('env-variable')
+        expect(declarations.clientId.required).toBe(false)
+        expect(declarations.clientId.secret).toBe(false)
+        expect(declarations.clientId.source).toMatchObject({
+            kind: 'env',
+            names: ['TWITCH_CLIENT_ID', 'IGDB_CLIENT_ID'],
+        })
+
+        expect(declarations.clientSecret.kind).toBe('env-variable')
+        expect(declarations.clientSecret.required).toBe(false)
+        expect(declarations.clientSecret.secret).toBe(true)
+        expect(declarations.clientSecret.source).toMatchObject({
+            kind: 'env',
+            names: ['TWITCH_CLIENT_SECRET', 'IGDB_CLIENT_SECRET'],
+        })
+
+        const emulatorDecl = declarations.emulator
+        expect(emulatorDecl?.kind).toBe('env-variable')
+        expect(emulatorDecl?.required).toBe(false)
+        expect(emulatorDecl?.secret).toBe(false)
+        expect(emulatorDecl?.source).toMatchObject({
+            kind: 'env',
+            name: 'IGDB_USE_EMULATOR',
+        })
+    })
+
+    it('supports required credentials, omitting emulator, and custom source names', () => {
+        const declarations = igdbEnv({
+            optional: false,
+            emulator: false,
+            sources: {
+                clientId: 'CUSTOM_IGDB_ID',
+                clientSecret: ['CUSTOM_IGDB_SECRET', 'FALLBACK_SECRET'],
+            },
+        })
+        expect(declarations.clientId.required).toBe(true)
+        expect(declarations.clientSecret.required).toBe(true)
+        expect(declarations.clientId.source).toMatchObject({ kind: 'env', name: 'CUSTOM_IGDB_ID' })
+        expect(declarations.clientSecret.source).toMatchObject({
+            kind: 'env',
+            names: ['CUSTOM_IGDB_SECRET', 'FALLBACK_SECRET'],
+        })
+        expect(declarations.emulator).toBeUndefined()
+    })
+
+    it('rejects empty or non-string source overrides', () => {
+        expect(() => igdbEnv({ sources: { clientId: '' } })).toThrow(TypeError)
+        expect(() => igdbEnv({ sources: { clientSecret: [] } })).toThrow(TypeError)
+    })
+})
+
+describe('createKvTokenCache()', () => {
+    it('serves L1 hits without touching KV and promotes L2 KV hits to L1', async () => {
+        const mock = createMockKv()
+        const cacheA = createKvTokenCache({ kv: mock.kv, prefix: 'app:' })
+        const token = { accessToken: 'tok-1', expiresAt: Date.now() + 600_000 }
+
+        await cacheA.set('k1', token)
+        expect(mock.setCalls).toHaveLength(1)
+        expect(mock.setCalls[0]?.key).toBe('app:k1')
+        expect(mock.setCalls[0]?.ttl).toBeGreaterThanOrEqual(60)
+
+        // L1 hit from same handle
+        expect(await cacheA.get('k1')).toEqual(token)
+        expect(mock.getCalls).toHaveLength(0)
+
+        // Fresh isolated L1 reads from L2 KV and promotes to its L1
+        const l1Isolated = createMemoryTokenCache()
+        const cacheB = createKvTokenCache({ kv: mock.kv, prefix: 'app:', memory: l1Isolated })
+        expect(await cacheB.get('k1')).toEqual(token)
+        expect(mock.getCalls).toEqual(['app:k1'])
+        expect(await cacheB.get('k1')).toEqual(token)
+        expect(mock.getCalls).toHaveLength(1)
+    })
+
+    it('selects a named store via kv.store(name) when a string store name is provided', async () => {
+        const mock = createMockKv()
+        mockDefaultKvState.handle = mock.kv
+
+        const cache = createKvTokenCache({ kv: 'cache', memory: false })
+        await cache.set('named-key', { accessToken: 'tok-named', expiresAt: Date.now() + 120_000 })
+        expect(mock.namedStores).toEqual(['cache'])
+        expect(await cache.get('named-key')).toMatchObject({ accessToken: 'tok-named' })
+    })
+
+    it('clamps Cloudflare KV TTL to at least 60s and skips writing already-expired tokens', async () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(1_000_000)
+        const mock = createMockKv()
+        const cache = createKvTokenCache({ kv: mock.kv })
+
+        await cache.set('short', { accessToken: 'short-tok', expiresAt: 1_000_000 + 15_000 })
+        expect(mock.setCalls[0]?.ttl).toBe(60)
+
+        await cache.set('expired', { accessToken: 'dead-tok', expiresAt: 1_000_000 })
+        expect(mock.setCalls).toHaveLength(1)
+    })
+
+    it('ignores expired or malformed KV payloads on get()', async () => {
+        vi.useFakeTimers()
+        vi.setSystemTime(1_000_000)
+        const mock = createMockKv()
+        mock.data.set('expired', { accessToken: 'old', expiresAt: 999_000 })
+        mock.data.set('corrupt', { accessToken: 'bad\nheader', expiresAt: 2_000_000 })
+
+        const cache = createKvTokenCache({ kv: mock.kv, memory: false })
+        expect(await cache.get('expired')).toBeUndefined()
+        expect(await cache.get('corrupt')).toBeUndefined()
+    })
+
+    it('evicts both L1 and L2 on 401 retry when used with createIgdbClient()', async () => {
+        const mock = createMockKv()
+        const tokenCache = createKvTokenCache({ kv: mock.kv, prefix: 'auth:' })
+        let authCount = 0
+        let queryCount = 0
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === tokenUrl) {
+                authCount += 1
+                return tokenResponse(authCount === 1 ? 'stale-tok' : 'refreshed-tok')
+            }
+            queryCount += 1
+            if (queryCount === 2) return new Response(null, { status: 401 })
+            return Response.json([{ id: queryCount === 1 ? 42 : 99 }])
+        })
+
+        const client = createIgdbClient({
+            clientId: 'cid',
+            clientSecret: secretValue,
+            tokenCache,
+            fetch: fetchMock,
+        })
+        expect(await client.query('games').limit(1)).toEqual([{ id: 42 }])
+        expect(authCount).toBe(1)
+
+        // Next request triggers 401 -> evicts stale token from L1+L2 -> acquires fresh token
+        expect(await client.query('games').limit(1)).toEqual([{ id: 99 }])
+        expect(mock.deleteCalls).toHaveLength(1)
+        expect(authCount).toBe(2)
+        expect(await tokenCache.get(mock.deleteCalls[0]!.slice('auth:'.length))).toMatchObject({
+            accessToken: 'refreshed-tok',
+        })
+    })
+
+    it('fails open on KV errors by default and throws when failOpen is false', async () => {
+        const errorTuple = { code: 'KV_OPERATION_FAILED', message: 'kv down' }
+        const onError = vi.fn<(error: unknown, operation: 'get' | 'set' | 'delete') => void>()
+        const failing = createMockKv({ getError: errorTuple, setError: errorTuple, deleteError: errorTuple })
+        const openCache = createKvTokenCache({ kv: failing.kv, memory: false, onError })
+
+        expect(await openCache.get('k')).toBeUndefined()
+        await expect(
+            openCache.set('k', { accessToken: 'tok', expiresAt: Date.now() + 120_000 }),
+        ).resolves.toBeUndefined()
+        await expect(openCache.delete('k')).resolves.toBeUndefined()
+        expect(onError).toHaveBeenCalledTimes(3)
+        expect(onError.mock.calls.map((c) => c[1])).toEqual(['get', 'set', 'delete'])
+
+        const throwing = createMockKv({ throwOn: 'get' })
+        const strictCache = createKvTokenCache({ kv: throwing.kv, memory: false, failOpen: false, onError })
+        await expect(strictCache.get('k')).rejects.toThrow('KV get boom')
+    })
+
+    it('rejects invalid options', () => {
+        expect(() => createKvTokenCache({ prefix: 'bad\n' })).toThrow(TypeError)
+        expect(() => createKvTokenCache({ minTtlSeconds: 0 })).toThrow(TypeError)
+        expect(() => createKvTokenCache({ kv: '   ' })).toThrow(TypeError)
+    })
+})
+
+describe('useIgdb()', () => {
+    it('builds queries synchronously with zero I/O and maintains immutability', () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>()
+        const igdb = useIgdb({ clientId: 'cid', accessToken: 'tok', fetch: fetchMock })
+
+        const base = igdb.query('games').fields('id', 'name')
+        const filtered = base.where((g) => eq(g.id, 191692)).limit(5)
+        const offsetQuery = filtered.offset(10)
+
+        expect(base.build()).toBe('fields id,name;')
+        expect(filtered.build()).toBe('fields id,name; where id = 191692; limit 5;')
+        expect(offsetQuery.build()).toBe('fields id,name; where id = 191692; limit 5; offset 10;')
+        expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('unseals SecretEnv from useServerEnv() lazily per execution without leaking secrets', async () => {
+        let currentClientId = 'cid-1'
+        let currentSecret = new SecretEnv('secret-1')
+        mockServerEnvState.resolver = () => ({
+            igdb: {
+                clientId: currentClientId,
+                clientSecret: currentSecret,
+            },
+        })
+
+        const mock = createMockKv()
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === tokenUrl) {
+                const body = init?.body as URLSearchParams
+                return tokenResponse(`tok-for-${body.get('client_id')}-${body.get('client_secret')}`)
+            }
+            const auth = new Headers(init?.headers).get('Authorization')
+            return Response.json([{ id: 1, name: auth }])
+        })
+
+        // Module-scoped client created before request env changes
+        const igdb = useIgdb({ kv: mock.kv, fetch: fetchMock })
+
+        const [err1, rows1] = await igdb.query('games').fields('name').limit(1)
+        expect(err1).toBeUndefined()
+        expect(rows1?.[0]?.name).toBe('Bearer tok-for-cid-1-secret-1')
+
+        // Second request with rotated credentials picks up fresh useServerEnv() dynamically
+        currentClientId = 'cid-2'
+        currentSecret = new SecretEnv('secret-2')
+        const [err2, rows2] = await igdb.query('games').fields('name').limit(1)
+        expect(err2).toBeUndefined()
+        expect(rows2?.[0]?.name).toBe('Bearer tok-for-cid-2-secret-2')
+    })
+
+    it('falls back to emulator in dev/test when useServerEnv() is unavailable and returns IGDB_CONFIG_MISSING in prod', async () => {
+        // Default mockServerEnvState throws ENV_NOT_GENERATED -> dev falls back cleanly to emulator
+        const clientInDev = useIgdb({ dev: true })
+        const [devErr, devGames] = await clientInDev.query('games').fields('id', 'slug', 'name').search('sf6').limit(1)
+        expect(devErr).toBeUndefined()
+        expect(devGames?.[0]).toMatchObject({ id: 191692, slug: 'street-fighter-6' })
+
+        const clientInProd = useIgdb({ dev: false, env: {} })
+        const [prodErr, prodGames] = await clientInProd.query('games').fields('name').limit(1)
+        expect(prodGames).toBeUndefined()
+        expect(igdbErrors.IGDB_CONFIG_MISSING.is(prodErr)).toBe(true)
+        expect(prodErr?.status).toBe(503)
+
+        const response = toResponse(prodErr)
+        expect(response.status).toBe(503)
+        expect(await response.json()).toMatchObject({
+            code: 'IGDB_CONFIG_MISSING',
+            why: prodErr?.why,
+            fix: prodErr?.fix,
+        })
+    })
+
+    it('respects explicit emulator overrides and env emulator toggle', async () => {
+        const [noEmuErr] = await useIgdb({ dev: true, emulator: false, env: {} }).query('games').limit(1)
+        expect(igdbErrors.IGDB_CONFIG_MISSING.is(noEmuErr)).toBe(true)
+
+        const fetchMock = vi.fn<typeof globalThis.fetch>()
+        const [envEmuErr, envEmuGames] = await useIgdb({
+            fetch: fetchMock,
+            env: {
+                clientId: 'cid',
+                clientSecret: secretValue,
+                emulator: true,
+            },
+        })
+            .query('games')
+            .fields('slug')
+            .search('sf6')
+            .limit(1)
+        expect(envEmuErr).toBeUndefined()
+        expect(envEmuGames?.[0]?.slug).toBe('street-fighter-6')
+        expect(fetchMock).not.toHaveBeenCalled()
+
+        const custom = createIgdbEmulator({
+            mode: 'replace',
+            data: { games: [{ id: 777, name: 'Custom Game', slug: 'custom-game' }] },
+        })
+        const [customErr, customRows] = await useIgdb({ emulator: custom }).query('games').fields('name').limit(1)
+        expect(customErr).toBeUndefined()
+        expect(customRows).toEqual([{ id: 777, name: 'Custom Game' }])
+
+        const [optErr, optRows] = await useIgdb({
+            emulator: {
+                mode: 'replace',
+                data: { games: [{ id: 888, name: 'Option Game' }] },
+            },
+        })
+            .query('games')
+            .fields('name')
+            .limit(1)
+        expect(optErr).toBeUndefined()
+        expect(optRows).toEqual([{ id: 888, name: 'Option Game' }])
+    })
+
+    it('maps IGDB failures to igdbErrors Results compatible with vite-hub/runtime toResponse() and outer cache wrappers', async () => {
+        // 429 rate limit
+        const rateLimitClient = useIgdb({
+            clientId: 'cid',
+            accessToken: 'tok',
+            fetch: async () => new Response(secretValue, { status: 429, headers: { 'Retry-After': '2.5' } }),
+        })
+        const [rateErr] = await rateLimitClient.query('games').limit(1)
+        expect(igdbErrors.IGDB_RATE_LIMITED.is(rateErr)).toBe(true)
+        if (!igdbErrors.IGDB_RATE_LIMITED.is(rateErr)) {
+            throw new Error('Expected IGDB_RATE_LIMITED')
+        }
+        expect(rateErr.status).toBe(429)
+        expect(rateErr.data).toEqual({ status: 429, retryAfter: 2.5 })
+        const res = toResponse(rateErr)
+        expect(res.status).toBe(429)
+        const body = (await res.json()) as Record<string, unknown>
+        expect(body.code).toBe('IGDB_RATE_LIMITED')
+        expect(JSON.stringify(body)).not.toContain(secretValue)
+
+        // Throwing ResultError works naturally with outer error-driven wrappers like defineCachedFunction({ staleIfError })
+        const fetchWithOuterThrow = async (): Promise<unknown[]> => {
+            const [err, rows] = await rateLimitClient.query('games').limit(1)
+            if (err) throw err
+            return rows
+        }
+        await expect(fetchWithOuterThrow()).rejects.toMatchObject({
+            code: 'IGDB_RATE_LIMITED',
+            status: 429,
+            data: { status: 429, retryAfter: 2.5 },
+        })
+
+        // Auth failure (403 on Twitch token endpoint)
+        const authErrClient = useIgdb({
+            clientId: 'cid',
+            clientSecret: secretValue,
+            kv: false,
+            fetch: async () => new Response(secretValue, { status: 403 }),
+        })
+        const [authErr] = await authErrClient.query('games').limit(1)
+        expect(igdbErrors.IGDB_AUTH_FAILED.is(authErr)).toBe(true)
+        expect(authErr?.status).toBe(502)
+        expect(authErr?.message).not.toContain(secretValue)
+        expect(toResponse(authErr).status).toBe(502)
+
+        // Upstream 500
+        const upstreamErrClient = useIgdb({
+            clientId: 'cid',
+            accessToken: 'tok',
+            fetch: async () => new Response('upstream secret leak', { status: 500 }),
+        })
+        const [upstreamErr] = await upstreamErrClient.query('games').limit(1)
+        expect(igdbErrors.IGDB_UPSTREAM_ERROR.is(upstreamErr)).toBe(true)
+        expect(upstreamErr?.status).toBe(502)
+        expect(toResponse(upstreamErr).status).toBe(502)
+
+        // Network error
+        const networkErrClient = useIgdb({
+            clientId: 'cid',
+            accessToken: 'tok',
+            fetch: async () => {
+                throw new Error('ECONNREFUSED')
+            },
+        })
+        const [netErr] = await networkErrClient.query('games').limit(1)
+        expect(igdbErrors.IGDB_NETWORK_ERROR.is(netErr)).toBe(true)
+        expect(netErr?.status).toBe(502)
+
+        // Timeout
+        vi.useFakeTimers()
+        const timeoutClient = useIgdb({
+            clientId: 'cid',
+            accessToken: 'tok',
+            timeoutMs: 25,
+            fetch: (_url, init) =>
+                new Promise<Response>((_resolve, reject) => {
+                    init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+                }),
+        })
+        const pendingTimeout = timeoutClient.query('games').limit(1).execute()
+        await vi.advanceTimersByTimeAsync(30)
+        const [timeoutErr] = await pendingTimeout
+        expect(igdbErrors.IGDB_TIMEOUT.is(timeoutErr)).toBe(true)
+        expect(timeoutErr?.status).toBe(504)
+        expect(toResponse(timeoutErr).status).toBe(504)
+
+        // Pre-aborted signal
+        const controller = new AbortController()
+        controller.abort()
+        const [abortedErr] = await timeoutClient.query('games').limit(1).execute({ signal: controller.signal })
+        expect(igdbErrors.IGDB_ABORTED.is(abortedErr)).toBe(true)
+        expect(abortedErr?.status).toBe(499)
+    })
+
+    it('still throws programming errors synchronously and rejects invalid options', () => {
+        expect(() => useIgdb({ timeoutMs: 0 })).toThrow(TypeError)
+        expect(() => useIgdb({ accessToken: 'a', clientSecret: 'b' })).toThrow(TypeError)
+        expect(() => useIgdb({ accessToken: 'a', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
+        expect(() => useIgdb({ kv: 'cache', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
+
+        const igdb = useIgdb({ emulator: true })
+        // @ts-expect-error Testing runtime guard for invalid endpoint
+        expect(() => igdb.query('not_an_endpoint')).toThrow(TypeError)
+        expect(() => igdb.query('games').limit(0)).toThrow(RangeError)
+        expect(() => igdb.query('games').offset(-1)).toThrow(RangeError)
+        // @ts-expect-error Testing runtime guard for non-searchable endpoint
+        expect(() => igdb.query('covers').search('zelda')).toThrow(TypeError)
+    })
+
+    it('rethrows emulator onQuery non-IgdbError errors instead of swallowing programming bugs', async () => {
+        const boom = new TypeError('unexpected bug')
+        const igdb = useIgdb({
+            emulator: {
+                onQuery: () => {
+                    throw boom
+                },
+            },
+        })
+        await expect(igdb.query('games').limit(1)).rejects.toBe(boom)
+
+        const simulated429 = useIgdb({
+            emulator: {
+                onQuery: () => {
+                    throw new IgdbError('HTTP_ERROR', 'request', { status: 429, retryAfter: 3 })
+                },
+            },
+        })
+        const [err] = await simulated429.query('games').limit(1)
+        expect(igdbErrors.IGDB_RATE_LIMITED.is(err)).toBe(true)
+        expect(err?.data).toEqual({ status: 429, retryAfter: 3 })
+    })
+})
