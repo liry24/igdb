@@ -46,14 +46,46 @@ import { createIgdbClient } from '@liry24/igdb'
 import { createIgdbEmulator } from '@liry24/igdb/emulator'
 
 const igdb = createIgdbClient({ emulator: createIgdbEmulator() })
-const games = await igdb
-    .query('games')
-    .fields('id', 'slug', 'name', 'cover.image_id')
-    .search('sf6')
-    .limit(10)
+const games = await igdb.query('games').fields('id', 'slug', 'name', 'cover.image_id').search('sf6').limit(10)
 ```
 
 Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customize fixtures or inject `IgdbError` failures. Loading it with `await import('@liry24/igdb/emulator')` splits the emulator and fixtures into a separate on-demand chunk instead of bundling them into the main entry.
+
+### ViteHub
+
+`@liry24/igdb/vitehub` integrates with `vite-hub` (`>=0.7.0`) for server env secrets (`SecretEnv`), L1+L2 `vite-hub/kv` token caching, dev/test emulator fallback, and `[error, data]` `Result` handling:
+
+```ts
+// vite.config.ts or nuxt.config.ts
+import { igdbEnv } from '@liry24/igdb/vitehub'
+
+vitehub({
+    kv: true,
+    env: { server: { igdb: igdbEnv() } },
+})
+```
+
+```ts
+// server/api/games.get.ts
+
+import { useIgdb } from '@liry24/igdb/vitehub'
+import { defineEventHandler, getQuery } from 'nitro/h3'
+import { toResponse } from 'vite-hub/runtime'
+
+export default defineEventHandler(async (event) => {
+    const q = String(getQuery(event).q ?? '').trim()
+    const [error, games] = await useIgdb()
+        .query('games')
+        .fields('id', 'slug', 'name', 'cover.image_id')
+        .search(q)
+        .limit(10)
+
+    if (error) return toResponse(error)
+    return games
+})
+```
+
+When Twitch credentials are missing in dev/test, `useIgdb()` falls back to `@liry24/igdb/emulator` (in production it returns `IGDB_CONFIG_MISSING`). To cache responses with `vite-hub/cache`, wrap your query in `defineCachedFunction()` and `if (error) throw error` so `staleIfError` can serve stale results on upstream failures. Use `createKvTokenCache()` directly if you prefer the core `createIgdbClient()`.
 
 ## Filters, sorting, and execution
 

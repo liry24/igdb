@@ -1,0 +1,403 @@
+import type { IgdbEmulatorOptions } from '../emulator.js'
+import {
+    createIgdbClient,
+    type Endpoint,
+    type EndpointFields,
+    type IgdbClient,
+    type IgdbEmulator,
+    type IgdbQuery,
+    type IgdbTokenCache,
+    type OrderExpr,
+    type Predicate,
+    type QueryResult,
+    type RequestOptions,
+    type ValidateFields,
+} from '../index.js'
+import { resolveIgdbConfiguration } from './env.js'
+import { igdbErrors, mapIgdbError } from './errors.js'
+import { createKvTokenCache } from './kv-cache.js'
+import type { IgdbResult, KvTokenCacheOptions, ViteHubIgdbOptions, ViteHubKvLike } from './types.js'
+
+const EMULATOR_TRANSPORT: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/emulator-transport')
+
+const inertPreviewClient: IgdbClient = /* @__PURE__ */ createIgdbClient({
+    clientId: '0',
+    accessToken: '0',
+    fetch: (): never => {
+        throw new Error('Inert preview client cannot execute requests.')
+    },
+})
+
+interface QueryClauses<E extends Endpoint> {
+    readonly fields?: readonly [string, ...string[]] | undefined
+    readonly where?: Predicate<E> | undefined
+    readonly orderBy?: OrderExpr<E> | undefined
+    readonly search?: Parameters<IgdbQuery<E>['search']>[0] | undefined
+    readonly limit?: number | undefined
+    readonly offset?: number | undefined
+}
+
+type QueryExecutor<E extends Endpoint> = (
+    endpoint: E,
+    clauses: QueryClauses<E>,
+    options?: RequestOptions,
+) => Promise<IgdbResult<unknown[]>>
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isIgdbEmulator(value: unknown): value is IgdbEmulator {
+    return isRecord(value) && typeof Reflect.get(value, EMULATOR_TRANSPORT) === 'function'
+}
+
+function isKvLike(value: unknown): value is ViteHubKvLike {
+    return (
+        isRecord(value) &&
+        typeof Reflect.get(value, 'get') === 'function' &&
+        typeof Reflect.get(value, 'set') === 'function' &&
+        typeof Reflect.get(value, 'delete') === 'function'
+    )
+}
+
+function isTokenCache(value: unknown): value is IgdbTokenCache {
+    return (
+        isRecord(value) &&
+        typeof Reflect.get(value, 'get') === 'function' &&
+        typeof Reflect.get(value, 'set') === 'function' &&
+        typeof Reflect.get(value, 'delete') === 'function'
+    )
+}
+
+function isKvTokenCacheOptions(value: unknown): value is KvTokenCacheOptions {
+    if (!isRecord(value)) return false
+    return !isKvLike(value)
+}
+
+function validateTimeoutMs(value: number): void {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
+        throw new TypeError('timeoutMs must be a positive number no greater than 2147483647.')
+    }
+}
+
+function isDevOrTest(override?: boolean): boolean {
+    if (typeof override === 'boolean') return override
+    const meta: unknown = import.meta
+    if (isRecord(meta)) {
+        if (Reflect.get(meta, 'dev') === true) return true
+        const metaEnv: unknown = Reflect.get(meta, 'env')
+        if (isRecord(metaEnv) && Reflect.get(metaEnv, 'DEV') === true) return true
+    }
+    const proc: unknown = Reflect.get(globalThis, 'process')
+    if (isRecord(proc)) {
+        const procEnv: unknown = Reflect.get(proc, 'env')
+        if (isRecord(procEnv)) {
+            if (Reflect.get(procEnv, 'VITEST')) return true
+            const nodeEnv: unknown = Reflect.get(procEnv, 'NODE_ENV')
+            if (nodeEnv === 'test' || nodeEnv === 'development') return true
+        }
+    }
+    return false
+}
+
+function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
+    if (options.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
+    if (options.accessToken !== undefined && options.clientSecret !== undefined) {
+        throw new TypeError('Provide at most one of accessToken or clientSecret.')
+    }
+    if (options.tokenCache !== undefined) {
+        if (!isTokenCache(options.tokenCache)) {
+            throw new TypeError('tokenCache must implement get(), set(), and delete().')
+        }
+        if (options.accessToken !== undefined) {
+            throw new TypeError('tokenCache is only supported with clientSecret.')
+        }
+        if (options.kv !== undefined && options.kv !== false) {
+            throw new TypeError('tokenCache cannot be combined with kv.')
+        }
+    }
+    if (
+        options.kv !== undefined &&
+        typeof options.kv !== 'boolean' &&
+        typeof options.kv !== 'string' &&
+        !isKvLike(options.kv) &&
+        !isKvTokenCacheOptions(options.kv)
+    ) {
+        throw new TypeError('kv must be a boolean, store name, KV handle, or KvTokenCacheOptions.')
+    }
+    if (options.fetch !== undefined && typeof options.fetch !== 'function') {
+        throw new TypeError('fetch must be a function.')
+    }
+    if (
+        options.emulator !== undefined &&
+        options.emulator !== 'auto' &&
+        typeof options.emulator !== 'boolean' &&
+        !isRecord(options.emulator)
+    ) {
+        throw new TypeError('emulator must be "auto", a boolean, an IgdbEmulator, or IgdbEmulatorOptions.')
+    }
+}
+
+function applyFields<E extends Endpoint, Current extends string, Next extends string>(
+    query: IgdbQuery<E, Current>,
+    paths: readonly [string, ...string[]],
+): IgdbQuery<E, Next> {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Paths are already validated by ValidateFields at the public ViteHubIgdbQuery.fields() boundary.
+    const target = query as unknown as {
+        fields(...args: readonly string[]): IgdbQuery<E, Next>
+    }
+    return target.fields(...paths)
+}
+
+function replayQuery<E extends Endpoint>(
+    client: IgdbClient,
+    endpoint: E,
+    clauses: QueryClauses<E>,
+): IgdbQuery<E, string> {
+    let query = client.query(endpoint)
+    if (clauses.where !== undefined) {
+        const predicate = clauses.where
+        query = query.where(() => predicate)
+    }
+    if (clauses.orderBy !== undefined) {
+        const order = clauses.orderBy
+        query = query.orderBy(() => order)
+    }
+    if (clauses.search !== undefined) {
+        query = query.search(clauses.search)
+    }
+    if (clauses.limit !== undefined) {
+        query = query.limit(clauses.limit)
+    }
+    if (clauses.offset !== undefined) {
+        query = query.offset(clauses.offset)
+    }
+    if (clauses.fields !== undefined) {
+        return applyFields<E, 'id', string>(query, clauses.fields)
+    }
+    return applyFields<E, 'id', string>(query, ['id'])
+}
+
+/** A ViteHub-native, reusable, immutable IGDB query returning `[error, data]` tuples. */
+export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id'> implements PromiseLike<
+    IgdbResult<QueryResult<E, Selection>[]>
+> {
+    readonly #endpoint: E
+    readonly #preview: IgdbQuery<E, Selection>
+    readonly #clauses: QueryClauses<E>
+    readonly #run: QueryExecutor<E>
+
+    /** @internal Construct queries with `useIgdb().query()`. */
+    constructor(endpoint: E, preview: IgdbQuery<E, Selection>, clauses: QueryClauses<E>, run: QueryExecutor<E>) {
+        this.#endpoint = endpoint
+        this.#preview = preview
+        this.#clauses = clauses
+        this.#run = run
+    }
+
+    /** Replace the selected fields. Dotted paths expand related records. */
+    fields<const P extends readonly [string, ...string[]]>(
+        ...paths: P & ValidateFields<E, P>
+    ): ViteHubIgdbQuery<E, P[number]> {
+        const nextPreview = applyFields<E, Selection, P[number]>(this.#preview, paths)
+        return new ViteHubIgdbQuery<E, P[number]>(
+            this.#endpoint,
+            nextPreview,
+            { ...this.#clauses, fields: paths },
+            this.#run,
+        )
+    }
+
+    /** Replace the filter. Returning `undefined` removes the existing filter. */
+    where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): ViteHubIgdbQuery<E, Selection> {
+        let evaluated: Predicate<E> | undefined
+        const nextPreview = this.#preview.where((fields) => {
+            evaluated = callback(fields)
+            return evaluated
+        })
+        return this.#with(nextPreview, { where: evaluated })
+    }
+
+    /** Replace the sort with one field expression. */
+    orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): ViteHubIgdbQuery<E, Selection> {
+        let evaluated: OrderExpr<E> | undefined
+        const nextPreview = this.#preview.orderBy((fields) => {
+            evaluated = callback(fields)
+            return evaluated
+        })
+        return this.#with(nextPreview, { orderBy: evaluated })
+    }
+
+    /** Search by name on an endpoint that supports IGDB search. */
+    search(text: Parameters<IgdbQuery<E, Selection>['search']>[0]): ViteHubIgdbQuery<E, Selection> {
+        const nextPreview = this.#preview.search(text)
+        return this.#with(nextPreview, { search: text })
+    }
+
+    /** Set the page size, from 1 to 500. */
+    limit(count: number): ViteHubIgdbQuery<E, Selection> {
+        const nextPreview = this.#preview.limit(count)
+        return this.#with(nextPreview, { limit: count })
+    }
+
+    /** Set the zero-based page offset. */
+    offset(count: number): ViteHubIgdbQuery<E, Selection> {
+        const nextPreview = this.#preview.offset(count)
+        return this.#with(nextPreview, { offset: count })
+    }
+
+    /** Serialize the APICalypse query synchronously without fetching or acquiring a token. */
+    build(): string {
+        return this.#preview.build()
+    }
+
+    /** Execute the query and return a ViteHub `[error, data]` Result tuple. */
+    async execute(options?: RequestOptions): Promise<IgdbResult<QueryResult<E, Selection>[]>> {
+        if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
+        const result = await this.#run(this.#endpoint, this.#clauses, options)
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Projection matches Selection on success.
+        return result as IgdbResult<QueryResult<E, Selection>[]>
+    }
+
+    /** Execute for `await` and Promise-compatible consumption, returning `[error, data]`. */
+    // oxlint-disable-next-line unicorn/no-thenable -- Queries intentionally implement PromiseLike for direct await.
+    then<TResult1 = IgdbResult<QueryResult<E, Selection>[]>, TResult2 = never>(
+        onFulfilled?: ((value: IgdbResult<QueryResult<E, Selection>[]>) => TResult1 | PromiseLike<TResult1>) | null,
+        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ): Promise<TResult1 | TResult2> {
+        return this.execute().then(onFulfilled, onRejected)
+    }
+
+    #with(preview: IgdbQuery<E, Selection>, update: Partial<QueryClauses<E>>): ViteHubIgdbQuery<E, Selection> {
+        return new ViteHubIgdbQuery<E, Selection>(this.#endpoint, preview, { ...this.#clauses, ...update }, this.#run)
+    }
+}
+
+/** ViteHub-native IGDB client returning `[error, data]` Result tuples. */
+export interface ViteHubIgdbClient {
+    /** Choose an IGDB v4 endpoint. This does not perform any network I/O. */
+    query<E extends Endpoint>(endpoint: E): ViteHubIgdbQuery<E>
+}
+
+/**
+ * Create a ViteHub-native IGDB client.
+ * Synchronous and stateless across requests (`workerd`-safe): resolves `useServerEnv()`,
+ * `SecretEnv.unseal()`, `vite-hub/kv` token caching, and dev/test emulator fallback at execution time.
+ */
+export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
+    validateUseIgdbOptions(options)
+
+    let cachedEmulator: IgdbEmulator | undefined = isIgdbEmulator(options.emulator) ? options.emulator : undefined
+    let resolvedKvCache: IgdbTokenCache | undefined = options.tokenCache
+
+    function getTokenCache(): IgdbTokenCache | undefined {
+        if (resolvedKvCache) return resolvedKvCache
+        if (options.kv === false) return undefined
+        if (options.kv === undefined || options.kv === true) {
+            resolvedKvCache = createKvTokenCache()
+        } else if (typeof options.kv === 'string' || isKvLike(options.kv)) {
+            resolvedKvCache = createKvTokenCache({ kv: options.kv })
+        } else {
+            resolvedKvCache = createKvTokenCache(options.kv)
+        }
+        return resolvedKvCache
+    }
+
+    async function getOrCreateEmulator(): Promise<IgdbEmulator> {
+        if (cachedEmulator) return cachedEmulator
+        const { createIgdbEmulator } = await import('../emulator.js')
+        const emulatorOptions: IgdbEmulatorOptions | undefined =
+            isRecord(options.emulator) && !isIgdbEmulator(options.emulator) ? options.emulator : undefined
+        cachedEmulator = createIgdbEmulator(emulatorOptions)
+        return cachedEmulator
+    }
+
+    async function executeQuery<E extends Endpoint>(
+        endpoint: E,
+        clauses: QueryClauses<E>,
+        requestOptions?: RequestOptions,
+    ): Promise<IgdbResult<unknown[]>> {
+        if (requestOptions?.signal?.aborted) {
+            return [igdbErrors.IGDB_ABORTED({ phase: 'request' }), undefined]
+        }
+
+        const config = resolveIgdbConfiguration(options)
+        const hasLiveCredentials = Boolean(config.clientId && (config.clientSecret || config.accessToken))
+
+        let useEmulatorMode: boolean
+        if (options.emulator === false) {
+            useEmulatorMode = false
+        } else if (
+            options.emulator === true ||
+            isIgdbEmulator(options.emulator) ||
+            (isRecord(options.emulator) && !isIgdbEmulator(options.emulator))
+        ) {
+            useEmulatorMode = true
+        } else if (config.emulatorFlag !== undefined) {
+            useEmulatorMode = config.emulatorFlag
+        } else {
+            useEmulatorMode = !hasLiveCredentials && isDevOrTest(options.dev)
+        }
+
+        let client: IgdbClient
+        if (useEmulatorMode) {
+            const emulator = await getOrCreateEmulator()
+            client = createIgdbClient({
+                emulator,
+                ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+            })
+        } else {
+            if (!config.clientId || (!config.clientSecret && !config.accessToken)) {
+                return [
+                    igdbErrors.IGDB_CONFIG_MISSING(config.envKey === undefined ? {} : { envKey: config.envKey }),
+                    undefined,
+                ]
+            }
+            if (
+                config.accessToken !== undefined &&
+                config.clientSecret !== undefined &&
+                options.accessToken === undefined &&
+                options.clientSecret === undefined
+            ) {
+                throw new TypeError('Provide at most one of accessToken or clientSecret.')
+            }
+            if (config.accessToken !== undefined && options.clientSecret === undefined) {
+                client = createIgdbClient({
+                    clientId: config.clientId,
+                    accessToken: config.accessToken,
+                    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+                    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+                })
+            } else if (config.clientSecret !== undefined) {
+                const tokenCache = getTokenCache()
+                client = createIgdbClient({
+                    clientId: config.clientId,
+                    clientSecret: config.clientSecret,
+                    ...(tokenCache === undefined ? {} : { tokenCache }),
+                    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+                    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+                })
+            } else {
+                return [
+                    igdbErrors.IGDB_CONFIG_MISSING(config.envKey === undefined ? {} : { envKey: config.envKey }),
+                    undefined,
+                ]
+            }
+        }
+
+        try {
+            const query = replayQuery(client, endpoint, clauses)
+            const rows = await query.execute(requestOptions)
+            return [undefined, rows]
+        } catch (error) {
+            return [mapIgdbError(error), undefined]
+        }
+    }
+
+    return {
+        query<E extends Endpoint>(endpoint: E): ViteHubIgdbQuery<E> {
+            const preview = inertPreviewClient.query(endpoint)
+            return new ViteHubIgdbQuery<E>(endpoint, preview, {}, executeQuery)
+        },
+    }
+}

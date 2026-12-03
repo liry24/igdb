@@ -50,6 +50,28 @@ function unpack(archive: Buffer): Map<string, Buffer> {
     return entries
 }
 
+async function createSyntheticModule(
+    exportNames: readonly string[],
+    evaluate: (context: vm.Context) => Record<string, unknown>,
+    context: vm.Context,
+): Promise<vm.SyntheticModule> {
+    const mod = new vm.SyntheticModule(
+        [...exportNames],
+        function initSyntheticModule() {
+            const exports = evaluate(context)
+            for (const name of exportNames) {
+                this.setExport(name, exports[name])
+            }
+        },
+        { context },
+    )
+    await mod.link((): never => {
+        throw new Error('Synthetic module dependencies are not allowed')
+    })
+    await mod.evaluate()
+    return mod
+}
+
 async function verify(): Promise<void> {
     let archivePath: string | URL
     if (externalArchive === undefined) {
@@ -74,6 +96,8 @@ async function verify(): Promise<void> {
         'package/dist/emulator.js',
         'package/dist/index.d.ts',
         'package/dist/index.js',
+        'package/dist/vitehub.d.ts',
+        'package/dist/vitehub.js',
         'package/package.json',
     ]
     const actualFiles = [...entries.keys()]
@@ -109,14 +133,9 @@ async function verify(): Promise<void> {
     assert.deepEqual(manifest.exports, {
         '.': { types: './dist/index.d.ts', default: './dist/index.js' },
         './emulator': { types: './dist/emulator.d.ts', default: './dist/emulator.js' },
+        './vitehub': { types: './dist/vitehub.d.ts', default: './dist/vitehub.js' },
     })
-    for (const field of [
-        'dependencies',
-        'peerDependencies',
-        'optionalDependencies',
-        'bundledDependencies',
-        'bundleDependencies',
-    ]) {
+    for (const field of ['dependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies']) {
         const dependencies: unknown = manifest[field]
         assert(
             dependencies === undefined ||
@@ -124,19 +143,39 @@ async function verify(): Promise<void> {
             `${field} must be empty`,
         )
     }
+    const peerDependencies: unknown = manifest.peerDependencies
+    assert(isRecord(peerDependencies), 'peerDependencies must declare optional ViteHub peers')
+    const peerKeys = Object.keys(peerDependencies)
+    assert.equal(peerKeys.length, 2)
+    assert.deepEqual(new Set(peerKeys), new Set(['@vite-hub/kv', 'vite-hub']))
+    const peerMeta: unknown = manifest.peerDependenciesMeta
+    assert(isRecord(peerMeta), 'peerDependenciesMeta must mark ViteHub peers optional')
+    for (const peerName of Object.keys(peerDependencies)) {
+        const entry: unknown = peerMeta[peerName]
+        assert(isRecord(entry) && entry.optional === true, `peerDependency "${peerName}" must be optional`)
+    }
 
     const runtime = entries.get('package/dist/index.js')!
     const declarations = entries.get('package/dist/index.d.ts')!
     const emulatorRuntime = entries.get('package/dist/emulator.js')!
     const emulatorDeclarations = entries.get('package/dist/emulator.d.ts')!
+    const vitehubRuntime = entries.get('package/dist/vitehub.js')!
+    const vitehubDeclarations = entries.get('package/dist/vitehub.d.ts')!
     assert(runtime.length > 0 && declarations.length > 0, 'Main build output must not be empty')
     assert(emulatorRuntime.length > 0 && emulatorDeclarations.length > 0, 'Emulator build output must not be empty')
+    assert(vitehubRuntime.length > 0 && vitehubDeclarations.length > 0, 'ViteHub build output must not be empty')
 
     const runtimeText = runtime.toString('utf8')
     const emulatorText = emulatorRuntime.toString('utf8')
+    const vitehubText = vitehubRuntime.toString('utf8')
     for (const fixtureToken of ['street-fighter-6', 'hollow-knight-silksong', 'monster-hunter-wilds', 'valorant']) {
         assert(!runtimeText.includes(fixtureToken), `Main bundle must not include emulator fixture "${fixtureToken}"`)
     }
+    assert(!runtimeText.includes('vite-hub/'), 'Main bundle must not reference vite-hub')
+    assert(
+        !/(?:from|import\s*\()\s*['"`]vite-hub\/cache['"`]/u.test(vitehubText),
+        'ViteHub bundle must not import vite-hub/cache',
+    )
     assert(
         (emulatorText.match(/\/\*\s*[#@]__PURE__\s*\*\//gu)?.length ?? 0) >= 2,
         'Emulator bundle must retain /* @__PURE__ */ annotations for unused default fixture tree-shaking',
@@ -183,7 +222,7 @@ async function verify(): Promise<void> {
     })
     await module.evaluate()
 
-    const emulatorModule = new vm.SourceTextModule(emulatorRuntime.toString('utf8'), {
+    const emulatorModule = new vm.SourceTextModule(emulatorText, {
         context,
         importModuleDynamically: (): never => {
             throw new Error('Runtime dynamic imports are not allowed')
@@ -195,10 +234,143 @@ async function verify(): Promise<void> {
     })
     await emulatorModule.evaluate()
 
+    let currentServerEnv: Record<string, unknown> = {
+        igdb: {
+            clientId: 'vitehub-check',
+            clientSecret: { unseal: () => 'vitehub-secret' },
+        },
+    }
+    const kvStoreData = new Map<string, unknown>()
+    const kvSetCalls: { key: string; ttl: number | undefined }[] = []
+    let kvGetCalls = 0
+    const mockKv = {
+        async get(key: string): Promise<readonly [undefined, unknown]> {
+            kvGetCalls += 1
+            return [undefined, kvStoreData.get(key) ?? null]
+        },
+        async set(key: string, value: unknown, opts?: { ttl?: number }): Promise<readonly [undefined, void]> {
+            kvSetCalls.push({ key, ttl: opts?.ttl })
+            kvStoreData.set(key, value)
+            return [undefined, undefined]
+        },
+        async delete(key: string): Promise<readonly [undefined, void]> {
+            kvStoreData.delete(key)
+            return [undefined, undefined]
+        },
+        store(): unknown {
+            return mockKv
+        },
+    }
+
+    const viteHubEnvSynthetic = await createSyntheticModule(
+        ['env', 'useServerEnv'],
+        () => ({
+            env: Object.assign(
+                (opts: Record<string, unknown> = {}) => ({
+                    kind: 'env-variable',
+                    required: !opts.optional,
+                    secret: Boolean(opts.secret),
+                    schema: null,
+                    ...opts,
+                }),
+                {
+                    boolean: (opts: Record<string, unknown> = {}) => ({
+                        kind: 'env-variable',
+                        required: !opts.optional,
+                        secret: false,
+                        schema: null,
+                        ...opts,
+                    }),
+                    source: (names: string | string[]) => ({
+                        kind: 'env',
+                        label: 'env',
+                        name: Array.isArray(names) ? names[0]! : names,
+                        serializable: true,
+                    }),
+                },
+            ),
+            useServerEnv: () => currentServerEnv,
+        }),
+        context,
+    )
+    const viteHubKvSynthetic = await createSyntheticModule(['kv'], () => ({ kv: mockKv }), context)
+    const viteHubRuntimeSynthetic = await createSyntheticModule(
+        ['defineErrors'],
+        () => ({
+            defineErrors(options: {
+                docs: string
+                codes: Record<
+                    string,
+                    {
+                        status?: number
+                        why: string | ((params: Record<string, unknown>) => string)
+                        fix?: string
+                        data?: (params: Record<string, unknown>) => unknown
+                    }
+                >
+            }) {
+                const codes = new Set(Object.keys(options.codes))
+                const catalog: Record<string, unknown> = {}
+                Object.defineProperty(catalog, 'is', {
+                    value: (err: unknown) => isRecord(err) && typeof err.code === 'string' && codes.has(err.code),
+                })
+                for (const code of codes) {
+                    const def = options.codes[code]!
+                    const handle = (params: Record<string, unknown> = {}): Error => {
+                        const whyText = typeof def.why === 'function' ? def.why(params) : def.why
+                        const err = new Error(whyText)
+                        Object.assign(err, {
+                            name: code,
+                            code,
+                            why: whyText,
+                            fix: def.fix,
+                            docs: `${options.docs}/${code.toLowerCase()}`,
+                            status: def.status,
+                            data: def.data ? def.data(params) : undefined,
+                            cause: params.cause,
+                            toJSON: () => ({ code, name: code, why: whyText, fix: def.fix }),
+                        })
+                        return err
+                    }
+                    Object.assign(handle, {
+                        is: (err: unknown) => isRecord(err) && err.code === code,
+                    })
+                    catalog[code] = handle
+                }
+                return catalog
+            },
+        }),
+        context,
+    )
+
+    const vitehubModule = new vm.SourceTextModule(vitehubText, {
+        context,
+        importModuleDynamically(specifier): vm.Module {
+            if (specifier === './emulator.js') return emulatorModule
+            if (specifier === 'vite-hub/kv') return viteHubKvSynthetic
+            throw new Error(`Unexpected vitehub dynamic import: ${specifier}`)
+        },
+    })
+    assert.equal(vitehubModule.dependencySpecifiers.length, 3)
+    assert.deepEqual(
+        new Set(vitehubModule.dependencySpecifiers),
+        new Set(['./index.js', 'vite-hub/env', 'vite-hub/runtime']),
+        'ViteHub static dependencies must stay minimal and exclude vite-hub/kv and ./emulator.js',
+    )
+    await vitehubModule.link((specifier) => {
+        if (specifier === './index.js') return module
+        if (specifier === 'vite-hub/env') return viteHubEnvSynthetic
+        if (specifier === 'vite-hub/runtime') return viteHubRuntimeSynthetic
+        throw new Error(`Unexpected vitehub dependency: ${specifier}`)
+    })
+    await vitehubModule.evaluate()
+
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated build is exercised below against the source module's public contract.
     const api = module.namespace as typeof import('../src/index.js')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated emulator build is exercised below against the source module's public contract.
     const emulatorApi = emulatorModule.namespace as typeof import('../src/emulator.js')
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated ViteHub build is exercised below against the source module's public contract.
+    const vitehubApi = vitehubModule.namespace as typeof import('../src/vitehub.js')
 
     const requestUrls: string[] = []
     const fetchMock: typeof fetch = async (input, init) => {
@@ -269,6 +441,59 @@ async function verify(): Promise<void> {
     assert.equal(sf6[0]?.slug, 'street-fighter-6')
     assert.equal(typeof sf6[0]?.cover?.image_id, 'string')
 
+    // Smoke-test @liry24/igdb/vitehub across dist/vitehub.js, dist/index.js, and dist/emulator.js.
+    const declaredEnv = vitehubApi.igdbEnv()
+    assert.equal(declaredEnv.clientId.required, false)
+    assert.equal(declaredEnv.clientSecret.secret, true)
+
+    let vitehubAuthCalls = 0
+    const vitehubFetch: typeof fetch = async (input) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        if (url === 'https://id.twitch.tv/oauth2/token') {
+            vitehubAuthCalls += 1
+            return Response.json({ access_token: 'kv-token', expires_in: 3600 })
+        }
+        return Response.json([{ id: 9, name: 'ViteHub Game' }])
+    }
+    const hubClient = vitehubApi.useIgdb({ fetch: vitehubFetch })
+    const [hubErr1, hubRows1] = await hubClient.query('games').fields('name').limit(1)
+    assert.equal(hubErr1, undefined)
+    assert.equal(hubRows1?.[0]?.name, 'ViteHub Game')
+    assert.equal(vitehubAuthCalls, 1)
+    assert.equal(kvSetCalls.length, 1)
+    assert((kvSetCalls[0]?.ttl ?? 0) >= 60, 'KV token cache must enforce at least 60s TTL')
+    const kvGetsBeforeL1 = kvGetCalls
+    const [hubErr2, hubRows2] = await hubClient.query('games').fields('name').limit(1)
+    assert.equal(hubErr2, undefined)
+    assert.equal(hubRows2?.[0]?.id, 9)
+    assert.equal(kvGetCalls, kvGetsBeforeL1, 'L1 cache should serve repeated requests without KV round-trips')
+
+    const l2OnlyClient = vitehubApi.useIgdb({ fetch: vitehubFetch, kv: { memory: false } })
+    const [hubErr3] = await l2OnlyClient.query('games').fields('name').limit(1)
+    assert.equal(hubErr3, undefined)
+    assert.equal(vitehubAuthCalls, 1, 'L2 KV cache should satisfy fresh isolates without re-authenticating')
+    assert.equal(kvGetCalls, kvGetsBeforeL1 + 1)
+
+    currentServerEnv = {}
+    const [devErr, devRows] = await vitehubApi
+        .useIgdb({ dev: true })
+        .query('games')
+        .fields('slug')
+        .search('sf6')
+        .limit(1)
+    assert.equal(devErr, undefined)
+    assert.equal(devRows?.[0]?.slug, 'street-fighter-6')
+
+    const [prodErr, prodRows] = await vitehubApi
+        .useIgdb({ dev: false })
+        .query('games')
+        .fields('slug')
+        .search('sf6')
+        .limit(1)
+    assert.equal(prodRows, undefined)
+    assert(vitehubApi.igdbErrors.IGDB_CONFIG_MISSING.is(prodErr))
+    assert.equal(prodErr.status, 503)
+
     let unpackedBytes = 0
     let totalDeclarationBytes = 0
     for (const [name, contents] of entries) {
@@ -289,10 +514,13 @@ async function verify(): Promise<void> {
             emulatorBytes: emulatorRuntime.length,
             emulatorGzipBytes: gzipSync(emulatorRuntime).length,
             emulatorDeclarationBytes: emulatorDeclarations.length,
+            vitehubBytes: vitehubRuntime.length,
+            vitehubGzipBytes: gzipSync(vitehubRuntime).length,
+            vitehubDeclarationBytes: vitehubDeclarations.length,
             totalDeclarationBytes,
             unpackedBytes,
             tarballBytes: archive.length,
-            runtimeSmoke: 'passed with Web APIs, token cache, and isolated emulator',
+            runtimeSmoke: 'passed with Web APIs, token cache, isolated emulator, and ViteHub integration',
         },
         null,
         2,

@@ -1,0 +1,81 @@
+import type { ViteHubOptions } from 'vite-hub'
+import { SecretEnv } from 'vite-hub/env'
+import { kv } from 'vite-hub/kv'
+import { toResponse, type ResultError } from 'vite-hub/runtime'
+import { expectTypeOf } from 'vitest'
+
+import { eq, gte, type IgdbTokenCache } from '../src/index.js'
+import {
+    createKvTokenCache,
+    igdbEnv,
+    igdbErrors,
+    useIgdb,
+    type IgdbResult,
+    type IgdbResultError,
+    type ViteHubIgdbClient,
+} from '../src/vitehub.js'
+
+// 1. igdbEnv() is directly assignable to ViteHub's vitehub({ env: { server: ... } })
+export const envConfig: NonNullable<ViteHubOptions['env']> = {
+    server: {
+        igdb: igdbEnv(),
+        customIgdb: igdbEnv({ optional: false, emulator: false }),
+    },
+}
+
+// 2. Real vite-hub/kv (`KVStorage`) is directly assignable to createKvTokenCache() and useIgdb()
+const kvCache = createKvTokenCache({ kv })
+expectTypeOf(kvCache).toMatchTypeOf<IgdbTokenCache>()
+export const clientWithRealKv: ViteHubIgdbClient = useIgdb({ kv })
+
+// 3. Real SecretEnv from vite-hub/env is directly assignable to clientSecret / accessToken
+declare const sealedSecret: SecretEnv
+const clientWithSecret = useIgdb({ clientId: 'id', clientSecret: sealedSecret })
+export const clientWithToken: ViteHubIgdbClient = useIgdb({ clientId: 'id', accessToken: sealedSecret })
+
+// 4. Query projections & Result tuple narrowing match vite-hub/runtime ResultError / toResponse()
+const query = clientWithSecret
+    .query('games')
+    .fields('name', 'cover.image_id')
+    .where((g) => gte(g.rating, 80))
+    .limit(5)
+
+const result = await query
+expectTypeOf(result).toEqualTypeOf<
+    IgdbResult<{ id: number; name?: string; cover?: { id: number; image_id?: string } }[]>
+>()
+
+declare const runtimeRateLimitError: ResultError<
+    'IGDB_RATE_LIMITED',
+    { readonly status: 429; readonly retryAfter?: number }
+>
+export const asIgdbError: IgdbResultError<'IGDB_RATE_LIMITED'> = runtimeRateLimitError
+
+const [error, rows] = result
+if (error) {
+    expectTypeOf(rows).toEqualTypeOf<undefined>()
+    const response = toResponse(error)
+    expectTypeOf(response).toEqualTypeOf<Response>()
+
+    if (igdbErrors.IGDB_RATE_LIMITED.is(error)) {
+        expectTypeOf(error.data).toEqualTypeOf<{ readonly status: 429; readonly retryAfter?: number }>()
+    }
+    if (error.code === 'IGDB_TIMEOUT') {
+        expectTypeOf(error.data).toEqualTypeOf<{ readonly phase: 'auth' | 'request' }>()
+    }
+} else {
+    expectTypeOf(rows).toEqualTypeOf<{ id: number; name?: string; cover?: { id: number; image_id?: string } }[]>()
+}
+
+// 5. Compile-time rejections mirror core IgdbQuery
+// @ts-expect-error Unknown endpoints are rejected.
+clientWithSecret.query('not_an_endpoint')
+
+// @ts-expect-error Unknown nested fields are rejected.
+clientWithSecret.query('games').fields('cover.not_a_field')
+
+// @ts-expect-error Invalid comparison value types are rejected.
+clientWithSecret.query('games').where((g) => eq(g.rating, '80'))
+
+// @ts-expect-error Non-searchable endpoints reject search().
+clientWithSecret.query('covers').search('zelda')
