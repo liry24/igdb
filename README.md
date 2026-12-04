@@ -85,7 +85,7 @@ export default defineEventHandler(async (event) => {
 })
 ```
 
-When Twitch credentials are missing in dev/test, `useIgdb()` falls back to `@liry24/igdb/emulator` (in production it returns `IGDB_CONFIG_MISSING`). Call `useIgdb().mode()` inside a request to see which source answers queries: `'live'`, `'emulator'`, or `'unconfigured'`. It uses the same credential checks as query execution, so values that are blank or contain line breaks count as missing. Use `createKvTokenCache()` directly if you prefer the core `createIgdbClient()`.
+When Twitch credentials are missing in dev/test, `useIgdb()` falls back to `@liry24/igdb/emulator` (in production it returns `IGDB_CONFIG_MISSING`). `IGDB_USE_EMULATOR=false` always turns the emulator off. `IGDB_USE_EMULATOR=true` turns it on only in dev/test, so the default `igdbEnv()` is safe to deploy; pass `useIgdb({ allowEmulatorInProduction: true })` to honor it elsewhere, such as a preview deployment. Call `useIgdb().mode()` inside a request to see which source answers queries: `'live'`, `'emulator'`, or `'unconfigured'`. It uses the same credential checks as query execution, so values that are blank or contain line breaks count as missing. Use `createKvTokenCache()` directly if you prefer the core `createIgdbClient()`.
 
 Add `.cache()` to a query to cache live results with `vite-hub/cache` (requires a Nitro server):
 

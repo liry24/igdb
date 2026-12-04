@@ -62,7 +62,8 @@ export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
 
     if (includeEmulator) {
         declarations.emulator = env.boolean({
-            description: 'Force the in-memory IGDB emulator on or off.',
+            description:
+                'Force the in-memory IGDB emulator on or off. On is honored only in dev/test unless useIgdb({ allowEmulatorInProduction: true }).',
             optional: true,
             source: env.source(emulatorNames),
         })

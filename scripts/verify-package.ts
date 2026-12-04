@@ -543,6 +543,11 @@ async function verify(): Promise<void> {
     assert.equal(cacheKeys.length, 2)
     assert.match(cacheKeys[0]!, /^igdb:games:[0-9a-f]{64}$/u)
 
+    // No process or import.meta.env exists in this realm, so useIgdb() sees production by default.
+    currentServerEnv = { igdb: { emulator: true } }
+    assert.equal(vitehubApi.useIgdb().mode(), 'unconfigured', 'IGDB_USE_EMULATOR must be ignored in production')
+    assert.equal(vitehubApi.useIgdb({ allowEmulatorInProduction: true }).mode(), 'emulator')
+
     currentServerEnv = {}
     assert.equal(vitehubApi.useIgdb({ dev: true }).mode(), 'emulator')
     assert.equal(vitehubApi.useIgdb({ dev: false }).mode(), 'unconfigured')

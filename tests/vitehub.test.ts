@@ -570,6 +570,8 @@ describe('useIgdb()', () => {
         expect(() => useIgdb({ accessToken: 'a', clientSecret: 'b' })).toThrow(TypeError)
         expect(() => useIgdb({ accessToken: 'a', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
         expect(() => useIgdb({ kv: 'cache', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
+        // @ts-expect-error allowEmulatorInProduction must be a boolean.
+        expect(() => useIgdb({ allowEmulatorInProduction: 'yes' })).toThrow(TypeError)
 
         const igdb = useIgdb({ emulator: true })
         // @ts-expect-error Testing runtime guard for invalid endpoint
@@ -649,6 +651,36 @@ describe('useIgdb()', () => {
         expect(igdb.mode()).toBe('live')
         group = { clientId: 'cid', clientSecret: new SecretEnv('  ') }
         expect(igdb.mode()).toBe('unconfigured')
+    })
+
+    it('honors IGDB_USE_EMULATOR=true only in dev/test unless allowEmulatorInProduction is set', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 11 }]))
+        const flagged = { clientId: 'cid', accessToken: 'tok', emulator: true }
+
+        const prod = useIgdb({ dev: false, env: flagged, fetch: fetchMock })
+        expect(prod.mode()).toBe('live')
+        expect(await prod.query('games').limit(1)).toEqual([undefined, [{ id: 11 }]])
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+
+        const prodWithoutCredentials = useIgdb({ dev: false, env: { emulator: true } })
+        expect(prodWithoutCredentials.mode()).toBe('unconfigured')
+        const [missingError] = await prodWithoutCredentials.query('games').limit(1)
+        expect(igdbErrors.IGDB_CONFIG_MISSING.is(missingError)).toBe(true)
+
+        const allowed = useIgdb({ dev: false, env: flagged, fetch: fetchMock, allowEmulatorInProduction: true })
+        expect(allowed.mode()).toBe('emulator')
+        const [allowedError, allowedRows] = await allowed.query('games').fields('slug').search('sf6').limit(1)
+        expect(allowedError).toBeUndefined()
+        expect(allowedRows?.[0]?.slug).toBe('street-fighter-6')
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+
+        expect(useIgdb({ dev: true, env: flagged }).mode()).toBe('emulator')
+        expect(useIgdb({ dev: true, env: { emulator: false } }).mode()).toBe('unconfigured')
+        expect(useIgdb({ dev: false, env: { emulator: false }, allowEmulatorInProduction: true }).mode()).toBe(
+            'unconfigured',
+        )
+        // An explicit emulator option in code still applies in production.
+        expect(useIgdb({ dev: false, env: {}, emulator: true }).mode()).toBe('emulator')
     })
 
     it('throws from mode() and execution alike when env supplies both credential modes', async () => {
