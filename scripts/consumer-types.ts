@@ -6,6 +6,7 @@ import { createIgdbEmulator, defaultEmulatorAliases, defaultEmulatorDataset } fr
 import type { EmulatorDataset, IgdbEmulatorOptions, IgdbEmulatorQueryContext } from '@liry24/igdb/emulator'
 import { igdbImageUrl } from '@liry24/igdb/images'
 import type { IgdbImageFormat, IgdbImageSize, IgdbImageUrlOptions } from '@liry24/igdb/images'
+import { resetIgdbEmulator, setIgdbEmulator } from '@liry24/igdb/testing'
 import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb } from '@liry24/igdb/vitehub'
 import type {
     IgdbCacheOptions,
@@ -139,6 +140,15 @@ igdbImageUrl('co1wyy', 'original_2x')
 
 // @ts-expect-error Unknown image formats are rejected.
 igdbImageUrl('co1wyy', 'thumb', { format: 'gif' })
+
+// @liry24/igdb/testing consumer checks
+const installedEmulator: IgdbEmulator = setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 1 }] } })
+setIgdbEmulator(installedEmulator)
+setIgdbEmulator()
+resetIgdbEmulator()
+
+// @ts-expect-error setIgdbEmulator() takes an emulator or emulator options.
+setIgdbEmulator('fixtures')
 
 // @liry24/igdb/vitehub consumer checks
 const declaredEnv: IgdbEnvDeclarationMap = igdbEnv({ optional: true })

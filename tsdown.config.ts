@@ -49,4 +49,28 @@ export default defineConfig([
         sourcemap: false,
         clean: false,
     },
+    {
+        // Separate from the vitehub build so the shared testing registry is inlined, not emitted as a chunk.
+        entry: ['src/testing.ts'],
+        format: 'esm',
+        platform: 'neutral',
+        target: 'es2022',
+        tsconfig: 'tsconfig.build.json',
+        dts: { generator: 'oxc', resolver: 'oxc' },
+        deps: {
+            onlyBundle: [],
+            onlyImport: [],
+            neverBundle: [
+                './index.js',
+                './emulator.js',
+                coreIndexPath,
+                coreEmulatorPath,
+                coreIndexJsPath,
+                coreEmulatorJsPath,
+            ],
+        },
+        minify: true,
+        sourcemap: false,
+        clean: false,
+    },
 ])

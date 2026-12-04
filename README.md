@@ -105,6 +105,22 @@ const [error, games] = await useIgdb()
 - If the caller's `signal` aborts, that call returns `IGDB_ABORTED`, but the shared request continues and its result is still cached.
 - Call `.cache(false)` to remove caching from a derived query.
 
+#### Testing with `useIgdb()`
+
+`@liry24/igdb/testing` installs an emulator that every `useIgdb()` client uses until it is reset, ahead of live credentials, server env, and the `emulator` option. Code under test needs no `vi.mock()`:
+
+```ts
+import { resetIgdbEmulator, setIgdbEmulator } from '@liry24/igdb/testing'
+import { afterEach, beforeEach } from 'vitest'
+
+beforeEach(() => {
+    setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 1, slug: 'my-game', name: 'My Game' }] } })
+})
+afterEach(() => resetIgdbEmulator())
+```
+
+`setIgdbEmulator()` takes an `IgdbEmulator` from `createIgdbEmulator()` or emulator options (default: built-in fixtures) and returns the installed emulator. While it is installed, `mode()` returns `'emulator'` and `.cache()` is bypassed. Use emulator `onQuery` to inject `IgdbError` failures.
+
 ### Image URLs
 
 `@liry24/igdb/images` builds IGDB image CDN URLs. It has no imports, so it is safe to use in browser code:

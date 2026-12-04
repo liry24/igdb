@@ -98,6 +98,8 @@ async function verify(): Promise<void> {
         'package/dist/images.js',
         'package/dist/index.d.ts',
         'package/dist/index.js',
+        'package/dist/testing.d.ts',
+        'package/dist/testing.js',
         'package/dist/vitehub.d.ts',
         'package/dist/vitehub.js',
         'package/package.json',
@@ -136,6 +138,7 @@ async function verify(): Promise<void> {
         '.': { types: './dist/index.d.ts', default: './dist/index.js' },
         './emulator': { types: './dist/emulator.d.ts', default: './dist/emulator.js' },
         './images': { types: './dist/images.d.ts', default: './dist/images.js' },
+        './testing': { types: './dist/testing.d.ts', default: './dist/testing.js' },
         './vitehub': { types: './dist/vitehub.d.ts', default: './dist/vitehub.js' },
     })
     for (const field of ['dependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies']) {
@@ -166,15 +169,19 @@ async function verify(): Promise<void> {
     const vitehubDeclarations = entries.get('package/dist/vitehub.d.ts')!
     const imagesRuntime = entries.get('package/dist/images.js')!
     const imagesDeclarations = entries.get('package/dist/images.d.ts')!
+    const testingRuntime = entries.get('package/dist/testing.js')!
+    const testingDeclarations = entries.get('package/dist/testing.d.ts')!
     assert(runtime.length > 0 && declarations.length > 0, 'Main build output must not be empty')
     assert(emulatorRuntime.length > 0 && emulatorDeclarations.length > 0, 'Emulator build output must not be empty')
     assert(vitehubRuntime.length > 0 && vitehubDeclarations.length > 0, 'ViteHub build output must not be empty')
     assert(imagesRuntime.length > 0 && imagesDeclarations.length > 0, 'Images build output must not be empty')
+    assert(testingRuntime.length > 0 && testingDeclarations.length > 0, 'Testing build output must not be empty')
 
     const runtimeText = runtime.toString('utf8')
     const emulatorText = emulatorRuntime.toString('utf8')
     const vitehubText = vitehubRuntime.toString('utf8')
     const imagesText = imagesRuntime.toString('utf8')
+    const testingText = testingRuntime.toString('utf8')
     for (const fixtureToken of ['street-fighter-6', 'hollow-knight-silksong', 'monster-hunter-wilds', 'valorant']) {
         assert(!runtimeText.includes(fixtureToken), `Main bundle must not include emulator fixture "${fixtureToken}"`)
     }
@@ -420,12 +427,27 @@ async function verify(): Promise<void> {
     })
     await vitehubModule.evaluate()
 
+    const testingModule = new vm.SourceTextModule(testingText, {
+        context,
+        importModuleDynamically: (): never => {
+            throw new Error('Runtime dynamic imports are not allowed')
+        },
+    })
+    assert.deepEqual(testingModule.dependencySpecifiers, ['./emulator.js'], 'Testing may only import ./emulator.js')
+    await testingModule.link((specifier) => {
+        if (specifier === './emulator.js') return emulatorModule
+        throw new Error(`Unexpected testing dependency: ${specifier}`)
+    })
+    await testingModule.evaluate()
+
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated build is exercised below against the source module's public contract.
     const api = module.namespace as typeof import('../src/index.js')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated emulator build is exercised below against the source module's public contract.
     const emulatorApi = emulatorModule.namespace as typeof import('../src/emulator.js')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated ViteHub build is exercised below against the source module's public contract.
     const vitehubApi = vitehubModule.namespace as typeof import('../src/vitehub.js')
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated testing build is exercised below against the source module's public contract.
+    const testingApi = testingModule.namespace as typeof import('../src/testing.js')
 
     const requestUrls: string[] = []
     const fetchMock: typeof fetch = async (input, init) => {
@@ -543,6 +565,19 @@ async function verify(): Promise<void> {
     assert.equal(cacheKeys.length, 2)
     assert.match(cacheKeys[0]!, /^igdb:games:[0-9a-f]{64}$/u)
 
+    // An emulator installed through dist/testing.js reaches useIgdb() in dist/vitehub.js ahead of live credentials.
+    const queryCallsBeforeTesting = vitehubQueryCalls
+    testingApi.setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 4242, name: 'Injected' }] } })
+    assert.equal(hubClient.mode(), 'emulator')
+    const [injectedErr, injectedRows] = await hubClient.query('games').fields('name').limit(1)
+    assert.equal(injectedErr, undefined)
+    assert.equal(injectedRows?.length, 1)
+    assert.equal(injectedRows[0]?.id, 4242)
+    assert.equal(injectedRows[0]?.name, 'Injected')
+    assert.equal(vitehubQueryCalls, queryCallsBeforeTesting, 'An installed testing emulator must not fetch')
+    testingApi.resetIgdbEmulator()
+    assert.equal(hubClient.mode(), 'live')
+
     // No process or import.meta.env exists in this realm, so useIgdb() sees production by default.
     currentServerEnv = { igdb: { emulator: true } }
     assert.equal(vitehubApi.useIgdb().mode(), 'unconfigured', 'IGDB_USE_EMULATOR must be ignored in production')
@@ -598,10 +633,12 @@ async function verify(): Promise<void> {
             vitehubDeclarationBytes: vitehubDeclarations.length,
             imagesBytes: imagesRuntime.length,
             imagesGzipBytes: gzipSync(imagesRuntime).length,
+            testingBytes: testingRuntime.length,
             totalDeclarationBytes,
             unpackedBytes,
             tarballBytes: archive.length,
-            runtimeSmoke: 'passed with Web APIs, token cache, isolated emulator, image URLs, and ViteHub integration',
+            runtimeSmoke:
+                'passed with Web APIs, token cache, isolated emulator, image URLs, testing emulator, and ViteHub integration',
         },
         null,
         2,

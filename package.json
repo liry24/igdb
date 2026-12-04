@@ -43,6 +43,10 @@
             "types": "./dist/images.d.ts",
             "default": "./dist/images.js"
         },
+        "./testing": {
+            "types": "./dist/testing.d.ts",
+            "default": "./dist/testing.js"
+        },
         "./vitehub": {
             "types": "./dist/vitehub.d.ts",
             "default": "./dist/vitehub.js"

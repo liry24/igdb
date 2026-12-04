@@ -13,6 +13,7 @@ import {
     type RequestOptions,
     type ValidateFields,
 } from '../index.js'
+import { TESTING_EMULATOR_KEY } from '../testing-registry.js'
 import { normalizeCacheOptions, runCached, type NormalizedCacheOptions } from './cache.js'
 import { resolveIgdbConfiguration, type ResolvedIgdbConfiguration } from './env.js'
 import { igdbErrors, mapIgdbError } from './errors.js'
@@ -110,7 +111,7 @@ function isDevOrTest(override?: boolean): boolean {
 }
 
 type ExecutionPlan =
-    | { readonly mode: 'emulator' }
+    | { readonly mode: 'emulator'; readonly emulator?: IgdbEmulator | undefined }
     | {
           readonly mode: 'live'
           readonly clientId: string
@@ -134,8 +135,17 @@ function shouldUseEmulator(options: ViteHubIgdbOptions, config: ResolvedIgdbConf
     return !hasLiveCredentials && devOrTest
 }
 
+function getTestingEmulator(): IgdbEmulator | undefined {
+    const value: unknown = Reflect.get(globalThis, TESTING_EMULATOR_KEY)
+    return isIgdbEmulator(value) ? value : undefined
+}
+
 /** Decide which source answers a request. Shared by `mode()` and query execution so both always agree. */
 function resolveExecution(options: ViteHubIgdbOptions): ExecutionPlan {
+    // An emulator installed by @liry24/igdb/testing overrides everything else.
+    const testingEmulator = getTestingEmulator()
+    if (testingEmulator !== undefined) return { mode: 'emulator', emulator: testingEmulator }
+
     const config = resolveIgdbConfiguration(options)
     if (shouldUseEmulator(options, config)) return EMULATOR_PLAN
 
@@ -452,7 +462,7 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
 
         let client: IgdbClient
         if (plan.mode === 'emulator') {
-            const emulator = await getOrCreateEmulator()
+            const emulator = plan.emulator ?? (await getOrCreateEmulator())
             client = createIgdbClient({
                 emulator,
                 ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
