@@ -579,10 +579,8 @@ async function verify(): Promise<void> {
     testingApi.resetIgdbEmulator()
     assert.equal(hubClient.mode(), 'live')
 
-    // No process or import.meta.env exists in this realm, so useIgdb() sees production by default.
-    currentServerEnv = { igdb: { emulator: true } }
-    assert.equal(vitehubApi.useIgdb().mode(), 'unconfigured', 'IGDB_USE_EMULATOR must be ignored in production')
-    assert.equal(vitehubApi.useIgdb({ allowEmulatorInProduction: true }).mode(), 'emulator')
+    assert.equal(declaredEnv.emulator, undefined, 'igdbEnv() must not declare IGDB_USE_EMULATOR by default')
+    assert.equal(vitehubApi.igdbEnv({ emulator: true }).emulator?.kind, 'env-variable')
 
     currentServerEnv = {}
     assert.equal(vitehubApi.useIgdb({ dev: true }).mode(), 'emulator')

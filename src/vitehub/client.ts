@@ -126,13 +126,10 @@ function shouldUseEmulator(options: ViteHubIgdbOptions, config: ResolvedIgdbConf
     if (options.emulator === false) return false
     // An IgdbEmulator instance and IgdbEmulatorOptions are both records.
     if (options.emulator === true || isRecord(options.emulator)) return true
-    // Turning the emulator off from env is always safe; turning it on is limited to dev/test unless allowed,
-    // so a leftover IGDB_USE_EMULATOR=true cannot switch production to fixture data.
-    if (config.emulatorFlag === false) return false
-    const devOrTest = isDevOrTest(options.dev)
-    if (config.emulatorFlag === true && (devOrTest || options.allowEmulatorInProduction === true)) return true
+    // Only present when declared with igdbEnv({ emulator: true }) or supplied through the env option.
+    if (config.emulatorFlag !== undefined) return config.emulatorFlag
     const hasLiveCredentials = Boolean(config.clientId && (config.clientSecret || config.accessToken))
-    return !hasLiveCredentials && devOrTest
+    return !hasLiveCredentials && isDevOrTest(options.dev)
 }
 
 function getTestingEmulator(): IgdbEmulator | undefined {
@@ -204,9 +201,6 @@ function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
         !isRecord(options.emulator)
     ) {
         throw new TypeError('emulator must be "auto", a boolean, an IgdbEmulator, or IgdbEmulatorOptions.')
-    }
-    if (options.allowEmulatorInProduction !== undefined && typeof options.allowEmulatorInProduction !== 'boolean') {
-        throw new TypeError('allowEmulatorInProduction must be a boolean.')
     }
 }
 

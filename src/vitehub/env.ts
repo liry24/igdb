@@ -38,7 +38,7 @@ function normalizeSourceNames(value: string | readonly string[] | undefined, fal
  */
 export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
     const optional = options.optional ?? true
-    const includeEmulator = options.emulator ?? true
+    const includeEmulator = options.emulator ?? false
     const clientIdNames = normalizeSourceNames(options.sources?.clientId, ['TWITCH_CLIENT_ID', 'IGDB_CLIENT_ID'])
     const clientSecretNames = normalizeSourceNames(options.sources?.clientSecret, [
         'TWITCH_CLIENT_SECRET',
@@ -62,8 +62,7 @@ export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
 
     if (includeEmulator) {
         declarations.emulator = env.boolean({
-            description:
-                'Force the in-memory IGDB emulator on or off. On is honored only in dev/test unless useIgdb({ allowEmulatorInProduction: true }).',
+            description: 'Force the in-memory IGDB emulator on or off.',
             optional: true,
             source: env.source(emulatorNames),
         })

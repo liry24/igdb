@@ -184,7 +184,7 @@ afterEach(() => {
 })
 
 describe('igdbEnv()', () => {
-    it('declares optional clientId, secret clientSecret, and boolean emulator by default', () => {
+    it('declares optional clientId and secret clientSecret, and no emulator flag by default', () => {
         const declarations = igdbEnv()
         expect(declarations.clientId.kind).toBe('env-variable')
         expect(declarations.clientId.required).toBe(false)
@@ -202,7 +202,12 @@ describe('igdbEnv()', () => {
             names: ['TWITCH_CLIENT_SECRET', 'IGDB_CLIENT_SECRET'],
         })
 
-        const emulatorDecl = declarations.emulator
+        // IGDB_USE_EMULATOR is opt-in, so a stray value cannot switch a deployment to fixture data.
+        expect(declarations).not.toHaveProperty('emulator')
+    })
+
+    it('declares the boolean IGDB_USE_EMULATOR flag with emulator: true', () => {
+        const emulatorDecl = igdbEnv({ emulator: true }).emulator
         expect(emulatorDecl?.kind).toBe('env-variable')
         expect(emulatorDecl?.required).toBe(false)
         expect(emulatorDecl?.secret).toBe(false)
@@ -597,8 +602,6 @@ describe('useIgdb()', () => {
         expect(() => useIgdb({ accessToken: 'a', clientSecret: 'b' })).toThrow(TypeError)
         expect(() => useIgdb({ accessToken: 'a', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
         expect(() => useIgdb({ kv: 'cache', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
-        // @ts-expect-error allowEmulatorInProduction must be a boolean.
-        expect(() => useIgdb({ allowEmulatorInProduction: 'yes' })).toThrow(TypeError)
 
         const igdb = useIgdb({ emulator: true })
         // @ts-expect-error Testing runtime guard for invalid endpoint
@@ -680,34 +683,29 @@ describe('useIgdb()', () => {
         expect(igdb.mode()).toBe('unconfigured')
     })
 
-    it('honors IGDB_USE_EMULATOR=true only in dev/test unless allowEmulatorInProduction is set', async () => {
+    it('applies a declared env emulator flag wherever it is set, below the emulator option', async () => {
         const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 11 }]))
-        const flagged = { clientId: 'cid', accessToken: 'tok', emulator: true }
+        mockServerEnvState.resolver = () => ({ igdb: { clientId: 'cid', accessToken: 'tok', emulator: true } })
 
-        const prod = useIgdb({ dev: false, env: flagged, fetch: fetchMock })
-        expect(prod.mode()).toBe('live')
-        expect(await prod.query('games').limit(1)).toEqual([undefined, [{ id: 11 }]])
-        expect(fetchMock).toHaveBeenCalledTimes(1)
+        const flagged = useIgdb({ fetch: fetchMock })
+        expect(flagged.mode()).toBe('emulator')
+        const [flaggedError, flaggedRows] = await flagged.query('games').fields('slug').search('sf6').limit(1)
+        expect(flaggedError).toBeUndefined()
+        expect(flaggedRows?.[0]?.slug).toBe('street-fighter-6')
+        expect(fetchMock).not.toHaveBeenCalled()
 
-        const prodWithoutCredentials = useIgdb({ dev: false, env: { emulator: true } })
-        expect(prodWithoutCredentials.mode()).toBe('unconfigured')
-        const [missingError] = await prodWithoutCredentials.query('games').limit(1)
-        expect(igdbErrors.IGDB_CONFIG_MISSING.is(missingError)).toBe(true)
+        // The emulator option in code takes precedence over the env flag.
+        const forcedLive = useIgdb({ fetch: fetchMock, emulator: false })
+        expect(forcedLive.mode()).toBe('live')
+        expect(await forcedLive.query('games').limit(1)).toEqual([undefined, [{ id: 11 }]])
 
-        const allowed = useIgdb({ dev: false, env: flagged, fetch: fetchMock, allowEmulatorInProduction: true })
-        expect(allowed.mode()).toBe('emulator')
-        const [allowedError, allowedRows] = await allowed.query('games').fields('slug').search('sf6').limit(1)
-        expect(allowedError).toBeUndefined()
-        expect(allowedRows?.[0]?.slug).toBe('street-fighter-6')
-        expect(fetchMock).toHaveBeenCalledTimes(1)
+        mockServerEnvState.resolver = () => ({ igdb: { clientId: 'cid', accessToken: 'tok', emulator: false } })
+        expect(useIgdb({ fetch: fetchMock }).mode()).toBe('live')
+        expect(useIgdb({ fetch: fetchMock, emulator: true }).mode()).toBe('emulator')
 
-        expect(useIgdb({ dev: true, env: flagged }).mode()).toBe('emulator')
-        expect(useIgdb({ dev: true, env: { emulator: false } }).mode()).toBe('unconfigured')
-        expect(useIgdb({ dev: false, env: { emulator: false }, allowEmulatorInProduction: true }).mode()).toBe(
-            'unconfigured',
-        )
-        // An explicit emulator option in code still applies in production.
-        expect(useIgdb({ dev: false, env: {}, emulator: true }).mode()).toBe('emulator')
+        // Without the declaration, the server env group has no emulator field and credentials decide.
+        mockServerEnvState.resolver = () => ({ igdb: { clientId: 'cid', accessToken: 'tok' } })
+        expect(useIgdb({ fetch: fetchMock }).mode()).toBe('live')
     })
 
     it('throws from mode() and execution alike when env supplies both credential modes', async () => {

@@ -115,8 +115,9 @@ export interface IgdbEnvOptions {
     /** Make Twitch credentials optional at startup so dev/test can boot without secrets. Default: `true`. */
     readonly optional?: boolean | undefined
     /**
-     * Include the boolean `emulator` env declaration (`IGDB_USE_EMULATOR`). Default: `true`.
-     * `useIgdb()` honors `true` only in dev/test unless `allowEmulatorInProduction` is set, so keeping it in production is safe.
+     * Declare the boolean `emulator` field (`IGDB_USE_EMULATOR`). Default: `false`.
+     * Without the declaration `useIgdb()` never reads the variable, so a stray value cannot switch a deployment to
+     * fixture data. Once declared, the variable forces the emulator on or off wherever it is set.
      */
     readonly emulator?: boolean | undefined
     /** Override host environment variable names. */
@@ -270,25 +271,19 @@ export interface ViteHubIgdbOptions {
     readonly tokenCache?: IgdbTokenCache | undefined
     /**
      * Emulator behavior:
-     * - `'auto'` (default): follow the server env `emulator` flag (`IGDB_USE_EMULATOR`; `true` is honored only in
-     *   dev/test unless `allowEmulatorInProduction` is set). Otherwise use the live API when credentials exist,
-     *   fall back to `@liry24/igdb/emulator` in dev/test, and return `IGDB_CONFIG_MISSING` in production.
+     * - `'auto'` (default): follow the server env `emulator` flag when it is declared (`igdbEnv({ emulator: true })`).
+     *   Otherwise use the live API when credentials exist, fall back to `@liry24/igdb/emulator` in dev/test, and
+     *   return `IGDB_CONFIG_MISSING` in production.
      * - `true`: always use `@liry24/igdb/emulator` (lazy dynamic import).
      * - `false`: never use the emulator.
      * - `IgdbEmulator`: use the supplied emulator instance.
      * - `IgdbEmulatorOptions`: create an emulator with these options (lazy dynamic import).
      */
     readonly emulator?: 'auto' | boolean | IgdbEmulator | IgdbEmulatorOptions | undefined
-    /**
-     * Honor `IGDB_USE_EMULATOR=true` (the server env `emulator` flag) outside dev/test. Default: `false`, so a
-     * leftover flag cannot switch production to fixture data. `IGDB_USE_EMULATOR=false` and an explicit
-     * `emulator` option always apply.
-     */
-    readonly allowEmulatorInProduction?: boolean | undefined
     /** Default request timeout in milliseconds. */
     readonly timeoutMs?: number | undefined
     /** Custom `fetch` implementation. */
     readonly fetch?: typeof globalThis.fetch | undefined
-    /** Override dev/test environment detection used by `emulator: 'auto'` and the `IGDB_USE_EMULATOR` check. */
+    /** Override dev/test environment detection used by `emulator: 'auto'`. */
     readonly dev?: boolean | undefined
 }
