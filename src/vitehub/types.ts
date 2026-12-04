@@ -1,5 +1,5 @@
 import type { IgdbEmulatorOptions } from '../emulator.js'
-import type { IgdbEmulator, IgdbErrorPhase, IgdbTokenCache } from '../index.js'
+import type { Endpoint, IgdbEmulator, IgdbErrorPhase, IgdbTokenCache } from '../index.js'
 
 /** Minimal structural representation of ViteHub's `SecretEnv<T>` so consumers do not require Node/ViteHub ambient types. */
 export interface ViteHubSecretLike<T = string> {
@@ -112,12 +112,53 @@ export interface IgdbEnvSources {
 
 /** Options accepted by `igdbEnv()`. */
 export interface IgdbEnvOptions {
-    /** Make Twitch credentials optional at startup so dev/test can boot without secrets. Default: `true`. */
+    /** Make Twitch credentials optional at startup so the app can boot without secrets (for example with the emulator). Default: `true`. */
     readonly optional?: boolean | undefined
-    /** Include the boolean `emulator` env declaration (`IGDB_USE_EMULATOR`). Default: `true`. */
+    /**
+     * Declare the boolean `emulator` field (`IGDB_USE_EMULATOR`). Default: `false`.
+     * Without the declaration `useIgdb()` never reads the variable, so a stray value cannot switch a deployment to
+     * fixture data. Once declared, the variable forces the emulator on or off wherever it is set.
+     */
     readonly emulator?: boolean | undefined
     /** Override host environment variable names. */
     readonly sources?: IgdbEnvSources | undefined
+}
+
+/**
+ * Source that answers `useIgdb()` queries, as reported by `ViteHubIgdbClient.mode()`:
+ * - `'live'`: the IGDB API with the resolved Twitch credentials
+ * - `'emulator'`: `@liry24/igdb/emulator`
+ * - `'unconfigured'`: no usable credentials, so queries return `IGDB_CONFIG_MISSING`
+ */
+export type IgdbMode = 'live' | 'emulator' | 'unconfigured'
+
+/** Query details passed to a function form of `IgdbCacheOptions.tags`. */
+export interface IgdbCacheTagContext {
+    readonly endpoint: Endpoint
+    /** APICalypse body, the same string as `.build()`. */
+    readonly query: string
+}
+
+/**
+ * Options for `ViteHubIgdbQuery.cache()`, passed to `defineCachedFunction()` from `vite-hub/cache`.
+ * Only live IGDB results are cached; emulator and unconfigured executions bypass the cache.
+ */
+export interface IgdbCacheOptions {
+    /** Seconds a stored result stays fresh. */
+    readonly maxAge: number
+    /** Seconds after `maxAge` that a stale result may be served while it revalidates, or `-1` for no limit. */
+    readonly staleMaxAge?: number | undefined
+    /** Serve a stale result while revalidating in the background. Default: the `vite-hub/cache` default. */
+    readonly swr?: boolean | undefined
+    /** Seconds after `maxAge` during which an IGDB error returns the stored result instead of the error. */
+    readonly staleIfError?: number | undefined
+    /** Tags for `invalidateTag()` from `vite-hub/cache`. None by default; each tag costs one storage read per call. */
+    readonly tags?:
+        | readonly string[]
+        | ((context: IgdbCacheTagContext) => readonly string[] | Promise<readonly string[]>)
+        | undefined
+    /** Cached function name used in storage keys. Default: `'igdb'`. */
+    readonly name?: string | undefined
 }
 
 /** Error codes produced by `@liry24/igdb/vitehub`. */
@@ -186,7 +227,11 @@ export interface IgdbResolvedEnv {
 export interface KvTokenCacheOptions {
     /** Explicit `vite-hub/kv` handle or named KV store string. Defaults to the default `kv` export from `vite-hub/kv`. */
     readonly kv?: ViteHubKvLike | string | undefined
-    /** Optional prefix prepended to `@liry24/igdb`'s derived SHA-256 token cache key. Default: `''`. */
+    /**
+     * Optional prefix prepended to `@liry24/igdb`'s token cache key. Default: `''`.
+     * The key is already namespaced as `igdb:token:v1:<SHA-256 of the client ID and secret>`, so with the default
+     * the KV key is `igdb:token:v1:…` and stays apart from `vite-hub/cache` entries in a shared store.
+     */
     readonly prefix?: string | undefined
     /**
      * In-memory L1 cache placed in front of KV:
@@ -225,18 +270,19 @@ export interface ViteHubIgdbOptions {
     /** Explicit `IgdbTokenCache` override (cannot be combined with `kv` other than `false` or `undefined`). */
     readonly tokenCache?: IgdbTokenCache | undefined
     /**
-     * Emulator behavior:
-     * - `'auto'` (default): use live API when credentials exist; fall back to `@liry24/igdb/emulator` in dev/test; return `IGDB_CONFIG_MISSING` in production.
+     * Emulator use. The library never guesses the runtime environment; choose a value from your app's own flags.
+     * - omitted (default): follow the server env `emulator` flag when it is declared (`igdbEnv({ emulator: true })`);
+     *   otherwise use the live API, returning `IGDB_CONFIG_MISSING` when credentials are missing.
+     * - `'fallback'`: like the default, but answer from `@liry24/igdb/emulator` instead of returning
+     *   `IGDB_CONFIG_MISSING` when credentials are missing (for example `import.meta.dev ? 'fallback' : undefined`).
      * - `true`: always use `@liry24/igdb/emulator` (lazy dynamic import).
-     * - `false`: never use the emulator.
+     * - `false`: never use the emulator, even when the env flag is set.
      * - `IgdbEmulator`: use the supplied emulator instance.
      * - `IgdbEmulatorOptions`: create an emulator with these options (lazy dynamic import).
      */
-    readonly emulator?: 'auto' | boolean | IgdbEmulator | IgdbEmulatorOptions | undefined
+    readonly emulator?: boolean | 'fallback' | IgdbEmulator | IgdbEmulatorOptions | undefined
     /** Default request timeout in milliseconds. */
     readonly timeoutMs?: number | undefined
     /** Custom `fetch` implementation. */
     readonly fetch?: typeof globalThis.fetch | undefined
-    /** Override dev/test environment detection used by `emulator: 'auto'`. */
-    readonly dev?: boolean | undefined
 }

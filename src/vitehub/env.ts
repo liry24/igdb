@@ -1,16 +1,7 @@
 import { env, useServerEnv } from 'vite-hub/env'
 
-import type {
-    IgdbEnvDeclarationMap,
-    IgdbEnvOptions,
-    IgdbResolvedEnv,
-    ViteHubIgdbOptions,
-    ViteHubSecretLike,
-} from './types.js'
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
+import { isRecord, isValidHeaderString } from './shared.js'
+import type { IgdbEnvDeclarationMap, IgdbEnvOptions, ViteHubIgdbOptions, ViteHubSecretLike } from './types.js'
 
 function isSecretLike(value: unknown): value is ViteHubSecretLike {
     return isRecord(value) && typeof Reflect.get(value, 'unseal') === 'function'
@@ -38,13 +29,12 @@ function normalizeSourceNames(value: string | readonly string[] | undefined, fal
  */
 export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
     const optional = options.optional ?? true
-    const includeEmulator = options.emulator ?? true
+    const includeEmulator = options.emulator ?? false
     const clientIdNames = normalizeSourceNames(options.sources?.clientId, ['TWITCH_CLIENT_ID', 'IGDB_CLIENT_ID'])
     const clientSecretNames = normalizeSourceNames(options.sources?.clientSecret, [
         'TWITCH_CLIENT_SECRET',
         'IGDB_CLIENT_SECRET',
     ])
-    const emulatorNames = normalizeSourceNames(options.sources?.emulator, ['IGDB_USE_EMULATOR'])
 
     const declarations: IgdbEnvDeclarationMap = {
         clientId: env({
@@ -60,56 +50,39 @@ export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
         }),
     }
 
-    if (includeEmulator) {
-        declarations.emulator = env.boolean({
-            description: 'Force the in-memory IGDB emulator on or off.',
-            optional: true,
-            source: env.source(emulatorNames),
-        })
+    if (includeEmulator || options.sources?.emulator !== undefined) {
+        const emulatorNames = normalizeSourceNames(options.sources?.emulator, ['IGDB_USE_EMULATOR'])
+        if (includeEmulator) {
+            declarations.emulator = env.boolean({
+                description: 'Force the in-memory IGDB emulator on or off.',
+                optional: true,
+                source: env.source(emulatorNames),
+            })
+        }
     }
 
     return declarations
 }
 
-/** @internal */
-export function unsealSecret(value: unknown): string | undefined {
-    if (typeof value === 'string') {
-        return value.trim() && !/[\r\n]/.test(value) ? value : undefined
-    }
-    if (isSecretLike(value)) {
-        const unsealed = value.unseal()
-        return typeof unsealed === 'string' && unsealed.trim() && !/[\r\n]/.test(unsealed) ? unsealed : undefined
-    }
-    return undefined
-}
-
 function normalizeStringField(value: unknown): string | undefined {
-    return typeof value === 'string' && value.trim() && !/[\r\n]/.test(value) ? value : undefined
+    return isValidHeaderString(value) ? value : undefined
 }
 
-function toResolvedEnv(value: unknown): IgdbResolvedEnv | undefined {
-    if (!isRecord(value)) return undefined
-    const clientId = Reflect.get(value, 'clientId')
-    const clientSecret = Reflect.get(value, 'clientSecret')
-    const accessToken = Reflect.get(value, 'accessToken')
-    const emulator = Reflect.get(value, 'emulator')
-    return {
-        clientId: typeof clientId === 'string' ? clientId : undefined,
-        clientSecret: typeof clientSecret === 'string' || isSecretLike(clientSecret) ? clientSecret : undefined,
-        accessToken: typeof accessToken === 'string' || isSecretLike(accessToken) ? accessToken : undefined,
-        emulator: typeof emulator === 'boolean' ? emulator : undefined,
-    }
+function unsealSecret(value: unknown): string | undefined {
+    return normalizeStringField(isSecretLike(value) ? value.unseal() : value)
 }
 
 function readEnvGroup(options: ViteHubIgdbOptions): {
-    readonly group: IgdbResolvedEnv | undefined
+    readonly group: Record<string, unknown> | undefined
     readonly envKey: string | undefined
 } {
     if (typeof options.env === 'function') {
-        return { group: toResolvedEnv(options.env()), envKey: undefined }
+        const resolved: unknown = options.env()
+        return { group: isRecord(resolved) ? resolved : undefined, envKey: undefined }
     }
     if (typeof options.env === 'object' && options.env !== null) {
-        return { group: options.env, envKey: undefined }
+        const raw: unknown = options.env
+        return { group: isRecord(raw) ? raw : undefined, envKey: undefined }
     }
 
     const envKey = typeof options.env === 'string' ? options.env : 'igdb'
@@ -121,7 +94,8 @@ function readEnvGroup(options: ViteHubIgdbOptions): {
         return { group: undefined, envKey }
     }
     if (!isRecord(serverEnv)) return { group: undefined, envKey }
-    return { group: toResolvedEnv(Reflect.get(serverEnv, envKey)), envKey }
+    const group: unknown = Reflect.get(serverEnv, envKey)
+    return { group: isRecord(group) ? group : undefined, envKey }
 }
 
 /** @internal */
@@ -135,11 +109,34 @@ export interface ResolvedIgdbConfiguration {
 
 /** @internal */
 export function resolveIgdbConfiguration(options: ViteHubIgdbOptions): ResolvedIgdbConfiguration {
+    if (
+        options.emulator === false &&
+        options.clientId !== undefined &&
+        (options.clientSecret !== undefined || options.accessToken !== undefined)
+    ) {
+        const explicitClientId = normalizeStringField(options.clientId)
+        const explicitClientSecret = unsealSecret(options.clientSecret)
+        const explicitAccessToken = unsealSecret(options.accessToken)
+        if (
+            explicitClientId !== undefined &&
+            (explicitClientSecret !== undefined || explicitAccessToken !== undefined)
+        ) {
+            return {
+                clientId: explicitClientId,
+                clientSecret: explicitClientSecret,
+                accessToken: explicitAccessToken,
+                emulatorFlag: undefined,
+                envKey: undefined,
+            }
+        }
+    }
+
     const { group, envKey } = readEnvGroup(options)
-    const clientId = normalizeStringField(options.clientId ?? group?.clientId)
-    const clientSecret = unsealSecret(options.clientSecret ?? group?.clientSecret)
-    const accessToken = unsealSecret(options.accessToken ?? group?.accessToken)
-    const emulatorFlag = typeof group?.emulator === 'boolean' ? group.emulator : undefined
+    const clientId = normalizeStringField(options.clientId ?? (group ? Reflect.get(group, 'clientId') : undefined))
+    const clientSecret = unsealSecret(options.clientSecret ?? (group ? Reflect.get(group, 'clientSecret') : undefined))
+    const accessToken = unsealSecret(options.accessToken ?? (group ? Reflect.get(group, 'accessToken') : undefined))
+    const rawEmulator: unknown = group ? Reflect.get(group, 'emulator') : undefined
+    const emulatorFlag = typeof rawEmulator === 'boolean' ? rawEmulator : undefined
 
     return {
         clientId,

@@ -70,7 +70,7 @@ function createIgdbErrors(): IgdbErrorCatalog {
                     params.retryAfter === undefined
                         ? 'IGDB API rate limit exceeded.'
                         : `IGDB API rate limit exceeded; retry after ${Math.ceil(params.retryAfter)}s.`,
-                fix: 'Cache IGDB responses with vite-hub/cache (defineCachedFunction) and respect error.data.retryAfter.',
+                fix: 'Cache IGDB responses with query.cache({ maxAge }) and respect error.data.retryAfter.',
                 data: (params: { readonly retryAfter?: number }): IgdbErrorDataMap['IGDB_RATE_LIMITED'] =>
                     params.retryAfter === undefined ? { status: 429 } : { status: 429, retryAfter: params.retryAfter },
             },
@@ -80,7 +80,7 @@ function createIgdbErrors(): IgdbErrorCatalog {
                     params.status === undefined
                         ? 'IGDB API returned an upstream error response.'
                         : `IGDB API returned HTTP ${params.status}.`,
-                fix: 'Retry transient 5xx responses or serve cached results using vite-hub/cache staleIfError.',
+                fix: 'Retry transient 5xx responses or serve stored results with query.cache({ maxAge, staleIfError }).',
                 data: (params: { readonly status?: number }): IgdbErrorDataMap['IGDB_UPSTREAM_ERROR'] =>
                     params.status === undefined ? {} : { status: params.status },
             },
@@ -101,7 +101,7 @@ function createIgdbErrors(): IgdbErrorCatalog {
                     params.phase === 'auth'
                         ? 'Twitch authentication request timed out.'
                         : 'IGDB API request timed out.',
-                fix: 'Increase timeoutMs or cache frequent IGDB queries with vite-hub/cache.',
+                fix: 'Increase timeoutMs or cache frequent IGDB queries with query.cache({ maxAge }).',
                 data: (params: { readonly phase: IgdbErrorPhase }): IgdbErrorDataMap['IGDB_TIMEOUT'] => ({
                     phase: params.phase,
                 }),

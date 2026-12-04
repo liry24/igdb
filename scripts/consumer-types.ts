@@ -4,9 +4,15 @@ import { and, arrayOverlaps, createIgdbClient, createMemoryTokenCache, desc, eq,
 import type { Endpoint, Game, IgdbEmulator, IgdbToken, IgdbTokenCache } from '@liry24/igdb'
 import { createIgdbEmulator, defaultEmulatorAliases, defaultEmulatorDataset } from '@liry24/igdb/emulator'
 import type { EmulatorDataset, IgdbEmulatorOptions, IgdbEmulatorQueryContext } from '@liry24/igdb/emulator'
+import { igdbImageUrl } from '@liry24/igdb/images'
+import type { IgdbImageFormat, IgdbImageSize, IgdbImageUrlOptions } from '@liry24/igdb/images'
+import { resetIgdbEmulator, setIgdbEmulator } from '@liry24/igdb/testing'
 import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb } from '@liry24/igdb/vitehub'
 import type {
+    IgdbCacheOptions,
+    IgdbCacheTagContext,
     IgdbEnvDeclarationMap,
+    IgdbMode,
     IgdbResult,
     IgdbResultError,
     ViteHubIgdbClient,
@@ -118,6 +124,32 @@ createIgdbClient({ emulator, accessToken: 'consumer-token' })
 // @ts-expect-error emulator cannot be combined with fetch.
 createIgdbClient({ emulator, fetch: fetchMock })
 
+// @liry24/igdb/images consumer checks
+const imageSize: IgdbImageSize = 'cover_big_2x'
+const imageFormat: IgdbImageFormat = 'webp'
+const imageOptions: IgdbImageUrlOptions = { format: imageFormat }
+const coverUrl = igdbImageUrl(row.cover?.image_id, imageSize, imageOptions)
+export type CoverUrlType = Expect<Equal<typeof coverUrl, string | undefined>>
+igdbImageUrl(null, 'original')
+
+// @ts-expect-error Unknown image sizes are rejected.
+igdbImageUrl('co1wyy', 'huge')
+
+// @ts-expect-error original has no retina variant.
+igdbImageUrl('co1wyy', 'original_2x')
+
+// @ts-expect-error Unknown image formats are rejected.
+igdbImageUrl('co1wyy', 'thumb', { format: 'gif' })
+
+// @liry24/igdb/testing consumer checks
+const installedEmulator: IgdbEmulator = setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 1 }] } })
+setIgdbEmulator(installedEmulator)
+setIgdbEmulator()
+resetIgdbEmulator()
+
+// @ts-expect-error setIgdbEmulator() takes an emulator or emulator options.
+setIgdbEmulator('fixtures')
+
 // @liry24/igdb/vitehub consumer checks
 const declaredEnv: IgdbEnvDeclarationMap = igdbEnv({ optional: true })
 void declaredEnv
@@ -152,6 +184,30 @@ export type HubResultType = Expect<
     Equal<typeof hubResult, IgdbResult<{ id: number; name?: string; cover?: { id: number; image_id?: string } }[]>>
 >
 void kvTokenCache
+
+const hubCacheOptions: IgdbCacheOptions = {
+    maxAge: 60,
+    staleIfError: 600,
+    tags: (context: IgdbCacheTagContext) => [`igdb:${context.endpoint}`],
+}
+const cachedHubQuery = hubQuery.cache(hubCacheOptions)
+export type CachedHubQueryType = Expect<Equal<typeof cachedHubQuery, typeof hubQuery>>
+void hubQuery.cache(false)
+
+// @ts-expect-error cache() requires maxAge.
+hubQuery.cache({ staleIfError: 60 })
+
+useIgdb({ emulator: 'fallback' })
+
+// @ts-expect-error The dev option was removed in favor of emulator: 'fallback'.
+useIgdb({ dev: true })
+
+// @ts-expect-error emulator: 'auto' was removed; omit emulator for the default.
+useIgdb({ emulator: 'auto' })
+
+const hubMode: IgdbMode = hubClient.mode()
+void hubMode
+export type HubModeType = Expect<Equal<ReturnType<ViteHubIgdbClient['mode']>, 'live' | 'emulator' | 'unconfigured'>>
 
 // @ts-expect-error Unknown endpoints are rejected on useIgdb().
 hubClient.query('not_an_endpoint')

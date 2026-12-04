@@ -20,24 +20,9 @@ const igdb = createIgdbClient({ clientId, clientSecret /* or accessToken */ })
 const games = await igdb.query('games').fields('id', 'name', 'slug', 'cover.image_id').search('Zelda').limit(10)
 ```
 
-`createIgdbClient` also accepts `timeoutMs` (default `10_000`) and a custom `fetch` implementation. Never expose Twitch credentials in browser code.
+Options include `timeoutMs` (default `10_000`), `fetch`, and `tokenCache` (`createMemoryTokenCache()` or a custom store). On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests. Never expose Twitch credentials in browser code.
 
-### Cloudflare Workers (`workerd`)
-
-On Cloudflare Workers, `createIgdbClient({ clientId, clientSecret })` automatically shares fetched tokens across clients in the same isolate (scoped per `fetch` function) with `dedupeAuth` disabled by default so no in-flight I/O crosses requests. Overlapping requests on a cold cache may each fetch a token.
-
-```ts
-import { createIgdbClient } from '@liry24/igdb'
-
-export async function searchGames(clientId: string, clientSecret: string, q: string) {
-    const igdb = createIgdbClient({ clientId, clientSecret, timeoutMs: 5_000 })
-    return await igdb.query('games').fields('id', 'slug', 'name', 'cover.image_id').search(q).limit(10)
-}
-```
-
-Pass `tokenCache` (such as a module-scope `createMemoryTokenCache()`, or a custom store) to control caching explicitly—this is also required if your Worker disables global `navigator`. Supplying `tokenCache` also defaults `dedupeAuth` to `false`.
-
-### Local development and testing (emulator)
+### Emulator
 
 Use `@liry24/igdb/emulator` to run queries in memory with built-in fixtures and no Twitch credentials or network requests:
 
@@ -49,11 +34,25 @@ const igdb = createIgdbClient({ emulator: createIgdbEmulator() })
 const games = await igdb.query('games').fields('id', 'slug', 'name', 'cover.image_id').search('sf6').limit(10)
 ```
 
-Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customize fixtures or inject `IgdbError` failures. Loading it with `await import('@liry24/igdb/emulator')` splits the emulator and fixtures into a separate on-demand chunk instead of bundling them into the main entry.
+Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customize fixtures or inject `IgdbError` failures, or use `await import('@liry24/igdb/emulator')` to load it on demand.
+
+### Image URLs
+
+`@liry24/igdb/images` builds IGDB image CDN URLs with zero imports, making it safe for browser code:
+
+```ts
+import { igdbImageUrl } from '@liry24/igdb/images'
+
+igdbImageUrl(game.cover?.image_id, 'cover_big') // https://images.igdb.com/igdb/image/upload/t_cover_big/co1wyy.jpg
+igdbImageUrl(game.cover?.image_id, 'cover_big_2x', { format: 'webp' })
+igdbImageUrl('//images.igdb.com/igdb/image/upload/t_thumb/co1wyy.jpg', 'screenshot_med') // replaces the size
+```
+
+Pass an `image_id` or existing IGDB image URL (returns `undefined` for missing or invalid inputs). Supports all IGDB size presets (including `_2x` variants and `'original'`) and `'jpg' | 'png' | 'webp'` formats; invalid sizes or formats throw `TypeError`.
 
 ### ViteHub
 
-`@liry24/igdb/vitehub` integrates with `vite-hub` (`>=0.7.0`) for server env secrets (`SecretEnv`), L1+L2 `vite-hub/kv` token caching, dev/test emulator fallback, and `[error, data]` `Result` handling:
+`@liry24/igdb/vitehub` integrates with `vite-hub` (`>=0.7.0`) for server env secrets (`SecretEnv`), `vite-hub/kv` token caching, emulator fallback, and `[error, data]` `Result` tuples:
 
 ```ts
 // vite.config.ts or nuxt.config.ts
@@ -67,7 +66,6 @@ vitehub({
 
 ```ts
 // server/api/games.get.ts
-
 import { useIgdb } from '@liry24/igdb/vitehub'
 import { defineEventHandler, getQuery } from 'nitro/h3'
 import { toResponse } from 'vite-hub/runtime'
@@ -85,7 +83,38 @@ export default defineEventHandler(async (event) => {
 })
 ```
 
-When Twitch credentials are missing in dev/test, `useIgdb()` falls back to `@liry24/igdb/emulator` (in production it returns `IGDB_CONFIG_MISSING`). To cache responses with `vite-hub/cache`, wrap your query in `defineCachedFunction()` and `if (error) throw error` so `staleIfError` can serve stale results on upstream failures. Use `createKvTokenCache()` directly if you prefer the core `createIgdbClient()`.
+When credentials are missing, `useIgdb()` returns `IGDB_CONFIG_MISSING`. Pass `emulator: 'fallback'` from your app's own flag to fall back to the emulator, or opt into `IGDB_USE_EMULATOR` via `igdbEnv({ emulator: true })`:
+
+```ts
+const igdb = useIgdb({ emulator: import.meta.dev ? 'fallback' : undefined })
+```
+
+Use `igdb.mode()` inside a request to inspect the resolved source (`'live'`, `'emulator'`, or `'unconfigured'`), or `createKvTokenCache()` directly with `createIgdbClient()`.
+
+Chain `.cache()` to cache live results with `vite-hub/cache` (requires a Nitro server):
+
+```ts
+const [error, games] = await useIgdb()
+    .query('games')
+    .fields('id', 'slug', 'name')
+    .search(q)
+    .limit(10)
+    .cache({ maxAge: 3600, staleIfError: 86_400, tags: ['igdb:games'] })
+```
+
+Caching shares in-flight requests, serves stored rows on upstream errors within `staleIfError`, supports `tags` (array or `({ endpoint, query }) => ...`) for `invalidateTag()`, and can be cleared on derived queries with `.cache(false)`. Emulator and unconfigured calls bypass the cache.
+
+#### Testing
+
+`@liry24/igdb/testing` installs an emulator used by all `useIgdb()` calls (bypassing `.cache()`) until reset—no `vi.mock()` needed:
+
+```ts
+import { resetIgdbEmulator, setIgdbEmulator } from '@liry24/igdb/testing'
+import { afterEach, beforeEach } from 'vitest'
+
+beforeEach(() => setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 1, slug: 'my-game', name: 'My Game' }] } }))
+afterEach(() => resetIgdbEmulator())
+```
 
 ## Filters, sorting, and execution
 
@@ -111,11 +140,7 @@ const [game] = await igdb
     .execute({ signal: controller.signal, timeoutMs: 5_000 })
 ```
 
-Available helpers: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `inArray`, `notInArray`, `isNull`, `isNotNull`, `arrayContains`, `arrayOverlaps`, `asc`, and `desc`.
-
-Upstream and network failures throw `IgdbError` with `code` (`HTTP_ERROR`, `NETWORK_ERROR`, `INVALID_RESPONSE`, `TIMEOUT`, `ABORTED`), `phase` (`auth` | `request`), `status`, and `retryAfter` (seconds), without leaking response bodies or credentials.
-
-See the [IGDB API documentation](https://api-docs.igdb.com/) for endpoints and fields.
+Helpers: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `inArray`, `notInArray`, `isNull`, `isNotNull`, `arrayContains`, `arrayOverlaps`, `asc`, and `desc`. Failures throw `IgdbError` with `code`, `phase`, `status`, and `retryAfter`. See the [IGDB API documentation](https://api-docs.igdb.com/) for endpoints and fields.
 
 ## Development
 

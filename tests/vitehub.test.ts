@@ -1,10 +1,21 @@
+import { createHash } from 'node:crypto'
+
 import { SecretEnv } from 'vite-hub/env'
 import { toResponse } from 'vite-hub/runtime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createIgdbEmulator } from '../src/emulator.js'
 import { createIgdbClient, createMemoryTokenCache, eq, IgdbError } from '../src/index.js'
-import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb, type ViteHubKvLike } from '../src/vitehub.js'
+import {
+    createKvTokenCache,
+    igdbEnv,
+    igdbErrors,
+    useIgdb,
+    type IgdbCacheTagContext,
+    type IgdbMode,
+    type ViteHubIgdbOptions,
+    type ViteHubKvLike,
+} from '../src/vitehub.js'
 
 const { mockServerEnvState, mockDefaultKvState } = vi.hoisted(() => ({
     mockServerEnvState: {
@@ -31,6 +42,66 @@ vi.mock('vite-hub/env', async (importOriginal) => {
         useServerEnv: () => mockServerEnvState.resolver(),
     }
 })
+
+const { mockCacheState } = vi.hoisted(() => {
+    const state = {
+        store: new Map<string, { readonly value: unknown; readonly mtime: number }>(),
+        definitions: [] as Record<string, unknown>[],
+        calls: [] as { readonly key: string; readonly tags: readonly string[] | undefined }[],
+        reset(): void {
+            state.store.clear()
+            state.definitions.length = 0
+            state.calls.length = 0
+        },
+    }
+    return { mockCacheState: state }
+})
+
+interface FakeCacheOptions {
+    readonly name: string
+    readonly maxAge: number
+    readonly staleIfError?: number
+    readonly getKey: (...args: unknown[]) => string
+    readonly tags?: readonly string[] | ((...args: unknown[]) => readonly string[] | Promise<readonly string[]>)
+}
+
+// Minimal stand-in for vite-hub/cache (which needs a Nitro runtime): keyed storage, in-flight sharing, staleIfError.
+vi.mock('vite-hub/cache', () => ({
+    defineCachedFunction(fn: (...args: unknown[]) => Promise<unknown>, opts: FakeCacheOptions) {
+        mockCacheState.definitions.push({ ...opts })
+        const pending = new Map<string, Promise<unknown>>()
+        return async (...args: unknown[]): Promise<unknown> => {
+            const key = `${opts.name}:${opts.getKey(...args)}`
+            const tags = typeof opts.tags === 'function' ? await opts.tags(...args) : opts.tags
+            mockCacheState.calls.push({ key, tags })
+            const entry = mockCacheState.store.get(key)
+            const age = entry === undefined ? Number.POSITIVE_INFINITY : (Date.now() - entry.mtime) / 1000
+            if (entry !== undefined && age < opts.maxAge) return entry.value
+            const inflight = pending.get(key)
+            if (inflight !== undefined) return inflight
+            const run = (async (): Promise<unknown> => {
+                try {
+                    const value = await fn(...args)
+                    mockCacheState.store.set(key, { value, mtime: Date.now() })
+                    return value
+                } catch (error) {
+                    if (
+                        entry !== undefined &&
+                        opts.staleIfError !== undefined &&
+                        age < opts.maxAge + opts.staleIfError
+                    ) {
+                        return entry.value
+                    }
+                    throw error
+                } finally {
+                    pending.delete(key)
+                }
+            })()
+            pending.set(key, run)
+            return run
+        }
+    },
+}))
 
 vi.mock('vite-hub/kv', async (importOriginal) => {
     const actual = await importOriginal<typeof import('vite-hub/kv')>()
@@ -109,10 +180,11 @@ afterEach(() => {
         throw new Error('ENV_NOT_GENERATED')
     }
     mockDefaultKvState.handle = undefined
+    mockCacheState.reset()
 })
 
 describe('igdbEnv()', () => {
-    it('declares optional clientId, secret clientSecret, and boolean emulator by default', () => {
+    it('declares optional clientId and secret clientSecret, and no emulator flag by default', () => {
         const declarations = igdbEnv()
         expect(declarations.clientId.kind).toBe('env-variable')
         expect(declarations.clientId.required).toBe(false)
@@ -130,7 +202,12 @@ describe('igdbEnv()', () => {
             names: ['TWITCH_CLIENT_SECRET', 'IGDB_CLIENT_SECRET'],
         })
 
-        const emulatorDecl = declarations.emulator
+        // IGDB_USE_EMULATOR is opt-in, so a stray value cannot switch a deployment to fixture data.
+        expect(declarations).not.toHaveProperty('emulator')
+    })
+
+    it('declares the boolean IGDB_USE_EMULATOR flag with emulator: true', () => {
+        const emulatorDecl = igdbEnv({ emulator: true }).emulator
         expect(emulatorDecl?.kind).toBe('env-variable')
         expect(emulatorDecl?.required).toBe(false)
         expect(emulatorDecl?.secret).toBe(false)
@@ -277,6 +354,50 @@ describe('createKvTokenCache()', () => {
         await expect(strictCache.get('k')).rejects.toThrow('KV get boom')
     })
 
+    it('stores tokens under namespaced igdb:token:v1 keys by default and prepends an explicit prefix', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            return url === tokenUrl ? tokenResponse() : Response.json([{ id: 1 }])
+        })
+        const defaultKv = createMockKv()
+        await useIgdb({ clientId: 'cid-default', clientSecret: secretValue, kv: defaultKv.kv, fetch: fetchMock })
+            .query('games')
+            .limit(1)
+        expect(defaultKv.setCalls.map((call) => call.key)).toEqual([
+            expect.stringMatching(/^igdb:token:v1:[0-9a-f]{64}$/u),
+        ])
+
+        const prefixedKv = createMockKv()
+        await useIgdb({
+            clientId: 'cid-prefixed',
+            clientSecret: secretValue,
+            kv: { kv: prefixedKv.kv, prefix: 'app:' },
+            fetch: fetchMock,
+        })
+            .query('games')
+            .limit(1)
+        expect(prefixedKv.setCalls.map((call) => call.key)).toEqual([
+            expect.stringMatching(/^app:igdb:token:v1:[0-9a-f]{64}$/u),
+        ])
+    })
+
+    it('returns default L1 hits synchronously and promotes L2 KV hits to L1', async () => {
+        const mock = createMockKv()
+        const token = { accessToken: 'sync-tok', expiresAt: Date.now() + 600_000 }
+        mock.data.set('sync-default:k1', token)
+        const cache = createKvTokenCache({ kv: mock.kv, prefix: 'sync-default:' })
+
+        const missResult = cache.get('k1')
+        expect(missResult).toBeInstanceOf(Promise)
+        expect(await missResult).toEqual(token)
+        expect(mock.getCalls).toEqual(['sync-default:k1'])
+
+        const hitResult = cache.get('k1')
+        expect(hitResult).not.toBeInstanceOf(Promise)
+        expect(hitResult).toEqual(token)
+        expect(mock.getCalls).toHaveLength(1)
+    })
+
     it('rejects invalid options', () => {
         expect(() => createKvTokenCache({ prefix: 'bad\n' })).toThrow(TypeError)
         expect(() => createKvTokenCache({ minTtlSeconds: 0 })).toThrow(TypeError)
@@ -335,15 +456,20 @@ describe('useIgdb()', () => {
         expect(rows2?.[0]?.name).toBe('Bearer tok-for-cid-2-secret-2')
     })
 
-    it('falls back to emulator in dev/test when useServerEnv() is unavailable and returns IGDB_CONFIG_MISSING in prod', async () => {
-        // Default mockServerEnvState throws ENV_NOT_GENERATED -> dev falls back cleanly to emulator
-        const clientInDev = useIgdb({ dev: true })
-        const [devErr, devGames] = await clientInDev.query('games').fields('id', 'slug', 'name').search('sf6').limit(1)
-        expect(devErr).toBeUndefined()
-        expect(devGames?.[0]).toMatchObject({ id: 191692, slug: 'street-fighter-6' })
+    it('falls back to the emulator only with emulator: "fallback" and otherwise returns IGDB_CONFIG_MISSING', async () => {
+        // Default mockServerEnvState throws ENV_NOT_GENERATED -> 'fallback' answers from the emulator
+        const fallbackClient = useIgdb({ emulator: 'fallback' })
+        const [fallbackErr, fallbackGames] = await fallbackClient
+            .query('games')
+            .fields('id', 'slug', 'name')
+            .search('sf6')
+            .limit(1)
+        expect(fallbackErr).toBeUndefined()
+        expect(fallbackGames?.[0]).toMatchObject({ id: 191692, slug: 'street-fighter-6' })
 
-        const clientInProd = useIgdb({ dev: false, env: {} })
-        const [prodErr, prodGames] = await clientInProd.query('games').fields('name').limit(1)
+        // The default never guesses the environment, even under a test runner.
+        const defaultClient = useIgdb()
+        const [prodErr, prodGames] = await defaultClient.query('games').fields('name').limit(1)
         expect(prodGames).toBeUndefined()
         expect(igdbErrors.IGDB_CONFIG_MISSING.is(prodErr)).toBe(true)
         expect(prodErr?.status).toBe(503)
@@ -358,7 +484,7 @@ describe('useIgdb()', () => {
     })
 
     it('respects explicit emulator overrides and env emulator toggle', async () => {
-        const [noEmuErr] = await useIgdb({ dev: true, emulator: false, env: {} }).query('games').limit(1)
+        const [noEmuErr] = await useIgdb({ emulator: false, env: {} }).query('games').limit(1)
         expect(igdbErrors.IGDB_CONFIG_MISSING.is(noEmuErr)).toBe(true)
 
         const fetchMock = vi.fn<typeof globalThis.fetch>()
@@ -498,6 +624,10 @@ describe('useIgdb()', () => {
         expect(() => useIgdb({ accessToken: 'a', clientSecret: 'b' })).toThrow(TypeError)
         expect(() => useIgdb({ accessToken: 'a', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
         expect(() => useIgdb({ kv: 'cache', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
+        // @ts-expect-error The dev option was removed in favor of emulator: 'fallback'.
+        expect(() => useIgdb({ dev: true })).toThrow(/emulator: "fallback"/u)
+        // @ts-expect-error emulator: 'auto' was removed; omit emulator for the default.
+        expect(() => useIgdb({ emulator: 'auto' })).toThrow(TypeError)
 
         const igdb = useIgdb({ emulator: true })
         // @ts-expect-error Testing runtime guard for invalid endpoint
@@ -506,6 +636,112 @@ describe('useIgdb()', () => {
         expect(() => igdb.query('games').offset(-1)).toThrow(RangeError)
         // @ts-expect-error Testing runtime guard for non-searchable endpoint
         expect(() => igdb.query('covers').search('zelda')).toThrow(TypeError)
+    })
+
+    it('reports the answering source with mode() and agrees with execution', async () => {
+        const liveRows = [{ id: 5 }]
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === tokenUrl) return tokenResponse()
+            return Response.json(liveRows)
+        })
+        const cases: { readonly name: string; readonly options: ViteHubIgdbOptions; readonly mode: IgdbMode }[] = [
+            { name: 'access token', options: { clientId: 'cid', accessToken: 'tok' }, mode: 'live' },
+            { name: 'client secret', options: { clientId: 'cid', clientSecret: secretValue, kv: false }, mode: 'live' },
+            { name: 'default without credentials', options: { env: {} }, mode: 'unconfigured' },
+            { name: 'fallback without credentials', options: { emulator: 'fallback', env: {} }, mode: 'emulator' },
+            {
+                name: 'fallback with credentials',
+                options: { emulator: 'fallback', clientId: 'cid', accessToken: 'tok' },
+                mode: 'live',
+            },
+            {
+                name: 'default with whitespace-only and multi-line values',
+                options: { env: { clientId: '  ', clientSecret: 'secret\nvalue' } },
+                mode: 'unconfigured',
+            },
+            {
+                name: 'fallback with whitespace-only and multi-line values',
+                options: { emulator: 'fallback', env: { clientId: '  ', clientSecret: 'secret\nvalue' } },
+                mode: 'emulator',
+            },
+            { name: 'client ID without a credential', options: { clientId: 'cid' }, mode: 'unconfigured' },
+            {
+                name: 'emulator: true',
+                options: { clientId: 'cid', accessToken: 'tok', emulator: true },
+                mode: 'emulator',
+            },
+            { name: 'emulator instance', options: { emulator: createIgdbEmulator() }, mode: 'emulator' },
+            { name: 'emulator options', options: { emulator: { mode: 'merge' } }, mode: 'emulator' },
+            {
+                name: 'env emulator flag',
+                options: { env: { clientId: 'cid', accessToken: 'tok', emulator: true } },
+                mode: 'emulator',
+            },
+            {
+                name: 'env emulator flag off overrides fallback',
+                options: { emulator: 'fallback', env: { emulator: false } },
+                mode: 'unconfigured',
+            },
+        ]
+
+        for (const { name, options, mode } of cases) {
+            fetchMock.mockClear()
+            const igdb = useIgdb({ ...options, fetch: fetchMock })
+            expect(igdb.mode(), name).toBe(mode)
+            expect(fetchMock, `${name}: mode() must not perform I/O`).not.toHaveBeenCalled()
+
+            const [error, rows] = await igdb.query('games').limit(1)
+            const fetched = fetchMock.mock.calls.length > 0
+            let observed: IgdbMode | 'unexpected' = 'unexpected'
+            if (igdbErrors.IGDB_CONFIG_MISSING.is(error) && !fetched) observed = 'unconfigured'
+            else if (error === undefined && fetched && rows?.[0]?.id === liveRows[0]?.id) observed = 'live'
+            else if (error === undefined && !fetched && rows?.length === 1) observed = 'emulator'
+            expect(observed, name).toBe(mode)
+        }
+    })
+
+    it('resolves mode() from useServerEnv() on every call', () => {
+        let group: Record<string, unknown> = {}
+        mockServerEnvState.resolver = () => ({ igdb: group })
+        const igdb = useIgdb()
+
+        expect(igdb.mode()).toBe('unconfigured')
+        group = { clientId: 'cid', clientSecret: new SecretEnv(secretValue) }
+        expect(igdb.mode()).toBe('live')
+        group = { clientId: 'cid', clientSecret: new SecretEnv('  ') }
+        expect(igdb.mode()).toBe('unconfigured')
+    })
+
+    it('applies a declared env emulator flag wherever it is set, below the emulator option', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 11 }]))
+        mockServerEnvState.resolver = () => ({ igdb: { clientId: 'cid', accessToken: 'tok', emulator: true } })
+
+        const flagged = useIgdb({ fetch: fetchMock })
+        expect(flagged.mode()).toBe('emulator')
+        const [flaggedError, flaggedRows] = await flagged.query('games').fields('slug').search('sf6').limit(1)
+        expect(flaggedError).toBeUndefined()
+        expect(flaggedRows?.[0]?.slug).toBe('street-fighter-6')
+        expect(fetchMock).not.toHaveBeenCalled()
+
+        // The emulator option in code takes precedence over the env flag.
+        const forcedLive = useIgdb({ fetch: fetchMock, emulator: false })
+        expect(forcedLive.mode()).toBe('live')
+        expect(await forcedLive.query('games').limit(1)).toEqual([undefined, [{ id: 11 }]])
+
+        mockServerEnvState.resolver = () => ({ igdb: { clientId: 'cid', accessToken: 'tok', emulator: false } })
+        expect(useIgdb({ fetch: fetchMock }).mode()).toBe('live')
+        expect(useIgdb({ fetch: fetchMock, emulator: true }).mode()).toBe('emulator')
+
+        // Without the declaration, the server env group has no emulator field and credentials decide.
+        mockServerEnvState.resolver = () => ({ igdb: { clientId: 'cid', accessToken: 'tok' } })
+        expect(useIgdb({ fetch: fetchMock }).mode()).toBe('live')
+    })
+
+    it('throws from mode() and execution alike when env supplies both credential modes', async () => {
+        const igdb = useIgdb({ env: { clientId: 'cid', accessToken: 'tok', clientSecret: secretValue } })
+        expect(() => igdb.mode()).toThrow(TypeError)
+        await expect(igdb.query('games').limit(1).execute()).rejects.toThrow(TypeError)
     })
 
     it('rethrows emulator onQuery non-IgdbError errors instead of swallowing programming bugs', async () => {
@@ -529,5 +765,211 @@ describe('useIgdb()', () => {
         const [err] = await simulated429.query('games').limit(1)
         expect(igdbErrors.IGDB_RATE_LIMITED.is(err)).toBe(true)
         expect(err?.data).toEqual({ status: 429, retryAfter: 3 })
+    })
+
+    it('reuses OAuth tokens across queries when kv is false', async () => {
+        let authCalls = 0
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === tokenUrl) {
+                authCalls += 1
+                return tokenResponse('reused-tok')
+            }
+            return Response.json([{ id: 1 }])
+        })
+
+        const igdb = useIgdb({ clientId: 'cid', clientSecret: secretValue, kv: false, fetch: fetchMock })
+        expect(await igdb.query('games').limit(1)).toEqual([undefined, [{ id: 1 }]])
+        expect(await igdb.query('games').limit(1)).toEqual([undefined, [{ id: 1 }]])
+        expect(authCalls).toBe(1)
+    })
+
+    it('skips useServerEnv() when explicit credentials and emulator: false are supplied', async () => {
+        const envSpy = vi.fn<() => Record<string, unknown>>(() => {
+            throw new Error('useServerEnv should not be called')
+        })
+        mockServerEnvState.resolver = envSpy
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 10 }]))
+
+        const igdb = useIgdb({ clientId: 'cid', accessToken: 'tok', emulator: false, fetch: fetchMock })
+        expect(igdb.mode()).toBe('live')
+        expect(await igdb.query('games').limit(1)).toEqual([undefined, [{ id: 10 }]])
+        expect(envSpy).not.toHaveBeenCalled()
+    })
+})
+
+function liveClient(fetchMock: typeof globalThis.fetch): ReturnType<typeof useIgdb> {
+    return useIgdb({ clientId: 'cid', accessToken: 'tok', fetch: fetchMock })
+}
+
+describe('ViteHubIgdbQuery.cache()', () => {
+    it('caches live results under the endpoint and a SHA-256 of the query body', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 1, name: 'Cached' }]))
+        const query = liveClient(fetchMock)
+            .query('games')
+            .fields('name')
+            .limit(1)
+            .cache({ maxAge: 60, name: 'test-key' })
+
+        expect(query.build()).toBe(liveClient(fetchMock).query('games').fields('name').limit(1).build())
+        const first = await query
+        const second = await query
+        expect(first).toEqual([undefined, [{ id: 1, name: 'Cached' }]])
+        expect(second).toEqual(first)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+
+        const hash = createHash('sha256').update(query.build()).digest('hex')
+        expect(mockCacheState.calls.map((call) => call.key)).toEqual([
+            `test-key:games:${hash}`,
+            `test-key:games:${hash}`,
+        ])
+        expect(mockCacheState.definitions).toHaveLength(1)
+        expect(mockCacheState.definitions[0]).toMatchObject({ name: 'test-key', maxAge: 60 })
+        expect(mockCacheState.definitions[0]).not.toHaveProperty('tags')
+        expect(mockCacheState.definitions[0]).not.toHaveProperty('staleIfError')
+    })
+
+    it('keeps cache options through derived queries and removes them with cache(false)', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 1 }]))
+        const derived = liveClient(fetchMock)
+            .query('games')
+            .cache({ maxAge: 60, name: 'test-derive' })
+            .fields('name')
+            .where((game) => eq(game.id, 1))
+            .limit(1)
+
+        await derived
+        await derived
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+
+        const uncached = derived.cache(false)
+        expect(uncached.build()).toBe(derived.build())
+        await uncached
+        await uncached
+        expect(fetchMock).toHaveBeenCalledTimes(3)
+    })
+
+    it('bypasses the cache for emulator and unconfigured executions', async () => {
+        const [emulatorError, emulatorRows] = await useIgdb({ emulator: true })
+            .query('games')
+            .fields('slug')
+            .search('sf6')
+            .limit(1)
+            .cache({ maxAge: 60, name: 'test-bypass' })
+        expect(emulatorError).toBeUndefined()
+        expect(emulatorRows?.[0]?.slug).toBe('street-fighter-6')
+
+        const [missingError] = await useIgdb({ env: {} })
+            .query('games')
+            .limit(1)
+            .cache({ maxAge: 60, name: 'test-bypass' })
+        expect(igdbErrors.IGDB_CONFIG_MISSING.is(missingError)).toBe(true)
+
+        expect(mockCacheState.definitions).toHaveLength(0)
+        expect(mockCacheState.calls).toHaveLength(0)
+    })
+
+    it('serves stored rows on IGDB errors within staleIfError and returns the error otherwise', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(1_000_000)
+        let failing = false
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () =>
+            failing ? new Response(secretValue, { status: 500 }) : Response.json([{ id: 7 }]),
+        )
+        const igdb = liveClient(fetchMock)
+        const tolerant = igdb.query('games').limit(1).cache({ maxAge: 60, staleIfError: 600, name: 'test-stale' })
+        const strict = igdb.query('games').limit(1).cache({ maxAge: 60, name: 'test-strict' })
+
+        expect(await tolerant).toEqual([undefined, [{ id: 7 }]])
+        expect(await strict).toEqual([undefined, [{ id: 7 }]])
+
+        failing = true
+        vi.setSystemTime(1_000_000 + 120_000)
+        expect(await tolerant).toEqual([undefined, [{ id: 7 }]])
+        const [strictError, strictRows] = await strict
+        expect(igdbErrors.IGDB_UPSTREAM_ERROR.is(strictError)).toBe(true)
+        expect(strictRows).toBeUndefined()
+        expect(fetchMock).toHaveBeenCalledTimes(4)
+        expect(mockCacheState.definitions.find((definition) => definition.name === 'test-stale')).toMatchObject({
+            staleIfError: 600,
+        })
+    })
+
+    it('passes tags through and calls a tag function with the endpoint and query body', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 1 }]))
+        const igdb = liveClient(fetchMock)
+        const tagFn = vi.fn<(context: IgdbCacheTagContext) => string[]>((context) => [`igdb:${context.endpoint}`])
+
+        const tagged = igdb.query('games').limit(1).cache({ maxAge: 60, name: 'test-tags', tags: tagFn })
+        await tagged
+        expect(tagFn).toHaveBeenCalledWith({ endpoint: 'games', query: tagged.build() })
+        expect(mockCacheState.calls.at(-1)?.tags).toEqual(['igdb:games'])
+
+        await igdb
+            .query('platforms')
+            .limit(1)
+            .cache({ maxAge: 60, name: 'test-tags-static', tags: ['igdb'] })
+        expect(mockCacheState.calls.at(-1)?.tags).toEqual(['igdb'])
+    })
+
+    it('shares one in-flight request across callers and keeps it running when a caller aborts', async () => {
+        let release: ((response: Response) => void) | undefined
+        const fetchSignals: AbortSignal[] = []
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+            if (init?.signal) fetchSignals.push(init.signal)
+            return new Promise<Response>((resolve) => {
+                release = resolve
+            })
+        })
+        const igdb = liveClient(fetchMock)
+        const options = { maxAge: 60, name: 'test-abort' }
+        const controller = new AbortController()
+
+        const aborting = igdb.query('games').limit(1).cache(options).execute({ signal: controller.signal })
+        const waiting = igdb
+            .query('games')
+            .limit(1)
+            .cache({ ...options })
+            .execute()
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+
+        controller.abort()
+        const [abortError, abortRows] = await aborting
+        expect(igdbErrors.IGDB_ABORTED.is(abortError)).toBe(true)
+        expect(abortRows).toBeUndefined()
+        expect(fetchSignals[0]?.aborted).toBe(false)
+
+        release?.(Response.json([{ id: 3 }]))
+        expect(await waiting).toEqual([undefined, [{ id: 3 }]])
+        expect(await igdb.query('games').limit(1).cache(options)).toEqual([undefined, [{ id: 3 }]])
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        // Equal options reuse one cached function, so in-flight requests are shared across query instances.
+        expect(mockCacheState.definitions).toHaveLength(1)
+    })
+
+    it('treats empty tags arrays as untagged and shares the runner', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 2 }]))
+        const igdb = liveClient(fetchMock)
+
+        await igdb.query('games').limit(1).cache({ maxAge: 60, name: 'test-empty-tags', tags: [] })
+        await igdb.query('platforms').limit(1).cache({ maxAge: 60, name: 'test-empty-tags' })
+
+        expect(mockCacheState.definitions).toHaveLength(1)
+        expect(mockCacheState.definitions[0]).not.toHaveProperty('tags')
+    })
+
+    it('validates cache options synchronously', () => {
+        const query = useIgdb({ emulator: true }).query('games')
+        expect(() => query.cache({ maxAge: 0 })).toThrow(TypeError)
+        expect(() => query.cache({ maxAge: Number.NaN })).toThrow(TypeError)
+        expect(() => query.cache({ maxAge: 60, staleIfError: -1 })).toThrow(TypeError)
+        expect(() => query.cache({ maxAge: 60, staleMaxAge: -2 })).toThrow(TypeError)
+        expect(() => query.cache({ maxAge: 60, tags: [''] })).toThrow(TypeError)
+        expect(() => query.cache({ maxAge: 60, name: ' ' })).toThrow(TypeError)
+        // @ts-expect-error maxAge is required.
+        expect(() => query.cache({})).toThrow(TypeError)
+        // @ts-expect-error swr must be a boolean.
+        expect(() => query.cache({ maxAge: 60, swr: 'yes' })).toThrow(TypeError)
+        expect(() => query.cache({ maxAge: 60, staleMaxAge: -1, staleIfError: 0, swr: false })).not.toThrow()
     })
 })
