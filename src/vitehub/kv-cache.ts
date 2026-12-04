@@ -1,4 +1,5 @@
 import { createMemoryTokenCache, type IgdbToken, type IgdbTokenCache } from '../index.js'
+import { isKvLike, isRecord, isTokenCache, isValidHeaderString, setBounded } from './shared.js'
 import type { KvTokenCacheOptions, ViteHubKvLike } from './types.js'
 
 const MAX_SHARED_L1_STORES = 64
@@ -7,36 +8,12 @@ const DEFAULT_MIN_TTL_SECONDS = 60
 const namedL1Caches: Map<string, IgdbTokenCache> = /* @__PURE__ */ new Map()
 const customHandleL1Caches: WeakMap<ViteHubKvLike, Map<string, IgdbTokenCache>> = /* @__PURE__ */ new WeakMap()
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isTokenCache(value: unknown): value is IgdbTokenCache {
-    return (
-        isRecord(value) &&
-        typeof Reflect.get(value, 'get') === 'function' &&
-        typeof Reflect.get(value, 'set') === 'function' &&
-        typeof Reflect.get(value, 'delete') === 'function'
-    )
-}
-
-function isKvLike(value: unknown): value is ViteHubKvLike {
-    return (
-        isRecord(value) &&
-        typeof Reflect.get(value, 'get') === 'function' &&
-        typeof Reflect.get(value, 'set') === 'function' &&
-        typeof Reflect.get(value, 'delete') === 'function'
-    )
-}
-
 function isValidToken(value: unknown): value is IgdbToken {
     if (!isRecord(value)) return false
     const accessToken: unknown = Reflect.get(value, 'accessToken')
     const expiresAt: unknown = Reflect.get(value, 'expiresAt')
     return (
-        typeof accessToken === 'string' &&
-        accessToken.trim().length > 0 &&
-        !/[\r\n]/.test(accessToken) &&
+        isValidHeaderString(accessToken) &&
         typeof expiresAt === 'number' &&
         Number.isFinite(expiresAt) &&
         expiresAt > Date.now()
@@ -44,15 +21,7 @@ function isValidToken(value: unknown): value is IgdbToken {
 }
 
 function getOrCreateBoundedCache(map: Map<string, IgdbTokenCache>, key: string): IgdbTokenCache {
-    const existing = map.get(key)
-    if (existing) return existing
-    if (map.size >= MAX_SHARED_L1_STORES) {
-        const oldestKey = map.keys().next().value
-        if (oldestKey !== undefined) map.delete(oldestKey)
-    }
-    const created = createMemoryTokenCache()
-    map.set(key, created)
-    return created
+    return map.get(key) ?? setBounded(map, key, createMemoryTokenCache(), MAX_SHARED_L1_STORES)
 }
 
 function resolveL1Cache(

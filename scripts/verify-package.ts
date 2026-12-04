@@ -50,6 +50,25 @@ function unpack(archive: Buffer): Map<string, Buffer> {
     return entries
 }
 
+async function evaluateStandaloneModule(
+    code: string,
+    label: string,
+    context: vm.Context,
+): Promise<vm.SourceTextModule> {
+    const mod = new vm.SourceTextModule(code, {
+        context,
+        importModuleDynamically: (): never => {
+            throw new Error('Runtime dynamic imports are not allowed')
+        },
+    })
+    assert.deepEqual(mod.dependencySpecifiers, [], `The ${label} bundle must have no imports`)
+    await mod.link((): never => {
+        throw new Error('Runtime module dependencies are not allowed')
+    })
+    await mod.evaluate()
+    return mod
+}
+
 async function createSyntheticModule(
     exportNames: readonly string[],
     evaluate: (context: vm.Context) => Record<string, unknown>,
@@ -230,42 +249,10 @@ async function verify(): Promise<void> {
             throw new Error('Unexpected global fetch; package checks must not use the network')
         },
     })
-    const module = new vm.SourceTextModule(runtimeText, {
-        context,
-        importModuleDynamically: (): never => {
-            throw new Error('Runtime dynamic imports are not allowed')
-        },
-    })
-    assert.deepEqual(module.dependencySpecifiers, [], 'The main runtime bundle must have no imports')
-    await module.link((): never => {
-        throw new Error('Runtime module dependencies are not allowed')
-    })
-    await module.evaluate()
-
-    const emulatorModule = new vm.SourceTextModule(emulatorText, {
-        context,
-        importModuleDynamically: (): never => {
-            throw new Error('Runtime dynamic imports are not allowed')
-        },
-    })
-    assert.deepEqual(emulatorModule.dependencySpecifiers, [], 'The emulator bundle must have no imports')
-    await emulatorModule.link((): never => {
-        throw new Error('Runtime module dependencies are not allowed')
-    })
-    await emulatorModule.evaluate()
-
+    const module = await evaluateStandaloneModule(runtimeText, 'main runtime', context)
+    const emulatorModule = await evaluateStandaloneModule(emulatorText, 'emulator', context)
     // The images subpath is browser-safe: no imports and only standard globals.
-    const imagesModule = new vm.SourceTextModule(imagesText, {
-        context,
-        importModuleDynamically: (): never => {
-            throw new Error('Runtime dynamic imports are not allowed')
-        },
-    })
-    assert.deepEqual(imagesModule.dependencySpecifiers, [], 'The images bundle must have no imports')
-    await imagesModule.link((): never => {
-        throw new Error('Runtime module dependencies are not allowed')
-    })
-    await imagesModule.evaluate()
+    const imagesModule = await evaluateStandaloneModule(imagesText, 'images', context)
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated images build is exercised against the source module's public contract.
     const imagesApi = imagesModule.namespace as typeof import('../src/images.js')
     assert.equal(

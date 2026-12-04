@@ -53,6 +53,8 @@ describe('igdbImageUrl()', () => {
         expect(() => igdbImageUrl('co1wyy', 'huge')).toThrow(TypeError)
         // @ts-expect-error original has no 2x variant.
         expect(() => igdbImageUrl('co1wyy', 'original_2x')).toThrow(TypeError)
+        // @ts-expect-error Double _2x suffixes are rejected.
+        expect(() => igdbImageUrl('co1wyy', 'cover_big_2x_2x')).toThrow(TypeError)
         // @ts-expect-error Unknown formats are rejected at compile time.
         expect(() => igdbImageUrl('co1wyy', 'thumb', { format: 'gif' })).toThrow(TypeError)
         // Size is validated even when the image is missing, so typos surface immediately.

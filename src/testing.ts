@@ -1,16 +1,5 @@
-import { createIgdbEmulator, type IgdbEmulatorOptions } from './emulator.js'
-import type { IgdbEmulator } from './index.js'
-import { TESTING_EMULATOR_KEY } from './testing-registry.js'
-
-const EMULATOR_TRANSPORT: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/emulator-transport')
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isIgdbEmulator(value: unknown): value is IgdbEmulator {
-    return isRecord(value) && typeof Reflect.get(value, EMULATOR_TRANSPORT) === 'function'
-}
+import { createIgdbEmulator, type IgdbEmulator, type IgdbEmulatorOptions } from './emulator.js'
+import { clearTestingEmulator, isIgdbEmulator, setTestingEmulator } from './testing-registry.js'
 
 /**
  * Make every `useIgdb()` client from `@liry24/igdb/vitehub` answer from an emulator until `resetIgdbEmulator()`.
@@ -21,15 +10,15 @@ function isIgdbEmulator(value: unknown): value is IgdbEmulator {
  * Returns the installed emulator. Intended for tests only.
  */
 export function setIgdbEmulator(emulator: IgdbEmulator | IgdbEmulatorOptions = {}): IgdbEmulator {
-    if (!isRecord(emulator)) {
+    if (typeof emulator !== 'object' || emulator === null || Array.isArray(emulator)) {
         throw new TypeError('setIgdbEmulator() expects an IgdbEmulator or IgdbEmulatorOptions.')
     }
     const instance = isIgdbEmulator(emulator) ? emulator : createIgdbEmulator(emulator)
-    Reflect.set(globalThis, TESTING_EMULATOR_KEY, instance)
+    setTestingEmulator(instance)
     return instance
 }
 
 /** Remove the emulator installed by `setIgdbEmulator()`, restoring normal `useIgdb()` resolution. */
 export function resetIgdbEmulator(): void {
-    Reflect.deleteProperty(globalThis, TESTING_EMULATOR_KEY)
+    clearTestingEmulator()
 }

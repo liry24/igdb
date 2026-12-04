@@ -1,5 +1,6 @@
 import { env, useServerEnv } from 'vite-hub/env'
 
+import { isRecord, isValidHeaderString } from './shared.js'
 import type {
     IgdbEnvDeclarationMap,
     IgdbEnvOptions,
@@ -7,10 +8,6 @@ import type {
     ViteHubIgdbOptions,
     ViteHubSecretLike,
 } from './types.js'
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-    return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
 
 function isSecretLike(value: unknown): value is ViteHubSecretLike {
     return isRecord(value) && typeof Reflect.get(value, 'unseal') === 'function'
@@ -71,20 +68,12 @@ export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
     return declarations
 }
 
-/** @internal */
-export function unsealSecret(value: unknown): string | undefined {
-    if (typeof value === 'string') {
-        return value.trim() && !/[\r\n]/.test(value) ? value : undefined
-    }
-    if (isSecretLike(value)) {
-        const unsealed = value.unseal()
-        return typeof unsealed === 'string' && unsealed.trim() && !/[\r\n]/.test(unsealed) ? unsealed : undefined
-    }
-    return undefined
+function normalizeStringField(value: unknown): string | undefined {
+    return isValidHeaderString(value) ? value : undefined
 }
 
-function normalizeStringField(value: unknown): string | undefined {
-    return typeof value === 'string' && value.trim() && !/[\r\n]/.test(value) ? value : undefined
+function unsealSecret(value: unknown): string | undefined {
+    return normalizeStringField(isSecretLike(value) ? value.unseal() : value)
 }
 
 function toResolvedEnv(value: unknown): IgdbResolvedEnv | undefined {

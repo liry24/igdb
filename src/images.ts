@@ -5,7 +5,7 @@ const IMAGE_ID_PATTERN = /^[A-Za-z0-9]{1,64}$/u
 const IMAGE_URL_PATTERN =
     /^(?:https?:)?\/\/images\.igdb\.com\/igdb\/image\/upload\/t_[A-Za-z0-9_]+\/([A-Za-z0-9]{1,64})\.(?:jpe?g|png|webp)$/u
 
-const BASE_SIZES: readonly string[] = [
+const BASE_SIZES: ReadonlySet<string> = /* @__PURE__ */ new Set([
     'cover_small',
     'cover_big',
     'screenshot_med',
@@ -16,11 +16,6 @@ const BASE_SIZES: readonly string[] = [
     'micro',
     '720p',
     '1080p',
-]
-const SIZES: ReadonlySet<string> = /* @__PURE__ */ new Set([
-    ...BASE_SIZES,
-    ...BASE_SIZES.map((size) => `${size}_2x`),
-    'original',
 ])
 const FORMATS: ReadonlySet<string> = /* @__PURE__ */ new Set(['jpg', 'png', 'webp'])
 
@@ -49,10 +44,17 @@ export interface IgdbImageUrlOptions {
     readonly format?: IgdbImageFormat | undefined
 }
 
+function isValidSize(size: unknown): boolean {
+    if (typeof size !== 'string') return false
+    return size === 'original' || BASE_SIZES.has(size.endsWith('_2x') ? size.slice(0, -3) : size)
+}
+
 function extractImageId(input: unknown): string | undefined {
-    if (typeof input !== 'string') return undefined
-    if (IMAGE_ID_PATTERN.test(input)) return input
-    return IMAGE_URL_PATTERN.exec(input)?.[1]
+    return typeof input !== 'string'
+        ? undefined
+        : IMAGE_ID_PATTERN.test(input)
+          ? input
+          : IMAGE_URL_PATTERN.exec(input)?.[1]
 }
 
 /**
@@ -66,12 +68,12 @@ function extractImageId(input: unknown): string | undefined {
 export function igdbImageUrl(
     input: string | null | undefined,
     size: IgdbImageSize,
-    options: IgdbImageUrlOptions = {},
+    options?: IgdbImageUrlOptions,
 ): string | undefined {
-    if (!SIZES.has(size)) {
+    if (!isValidSize(size)) {
         throw new TypeError(`Unknown IGDB image size: ${size}.`)
     }
-    const format = options.format ?? 'jpg'
+    const format = options?.format ?? 'jpg'
     if (!FORMATS.has(format)) {
         throw new TypeError(`Unknown IGDB image format: ${format}.`)
     }
