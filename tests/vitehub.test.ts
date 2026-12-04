@@ -349,6 +349,33 @@ describe('createKvTokenCache()', () => {
         await expect(strictCache.get('k')).rejects.toThrow('KV get boom')
     })
 
+    it('stores tokens under namespaced igdb:token:v1 keys by default and prepends an explicit prefix', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            return url === tokenUrl ? tokenResponse() : Response.json([{ id: 1 }])
+        })
+        const defaultKv = createMockKv()
+        await useIgdb({ clientId: 'cid-default', clientSecret: secretValue, kv: defaultKv.kv, fetch: fetchMock })
+            .query('games')
+            .limit(1)
+        expect(defaultKv.setCalls.map((call) => call.key)).toEqual([
+            expect.stringMatching(/^igdb:token:v1:[0-9a-f]{64}$/u),
+        ])
+
+        const prefixedKv = createMockKv()
+        await useIgdb({
+            clientId: 'cid-prefixed',
+            clientSecret: secretValue,
+            kv: { kv: prefixedKv.kv, prefix: 'app:' },
+            fetch: fetchMock,
+        })
+            .query('games')
+            .limit(1)
+        expect(prefixedKv.setCalls.map((call) => call.key)).toEqual([
+            expect.stringMatching(/^app:igdb:token:v1:[0-9a-f]{64}$/u),
+        ])
+    })
+
     it('rejects invalid options', () => {
         expect(() => createKvTokenCache({ prefix: 'bad\n' })).toThrow(TypeError)
         expect(() => createKvTokenCache({ minTtlSeconds: 0 })).toThrow(TypeError)

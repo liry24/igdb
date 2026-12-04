@@ -226,7 +226,11 @@ export interface IgdbResolvedEnv {
 export interface KvTokenCacheOptions {
     /** Explicit `vite-hub/kv` handle or named KV store string. Defaults to the default `kv` export from `vite-hub/kv`. */
     readonly kv?: ViteHubKvLike | string | undefined
-    /** Optional prefix prepended to `@liry24/igdb`'s derived SHA-256 token cache key. Default: `''`. */
+    /**
+     * Optional prefix prepended to `@liry24/igdb`'s token cache key. Default: `''`.
+     * The key is already namespaced as `igdb:token:v1:<SHA-256 of the client ID and secret>`, so with the default
+     * the KV key is `igdb:token:v1:…` and stays apart from `vite-hub/cache` entries in a shared store.
+     */
     readonly prefix?: string | undefined
     /**
      * In-memory L1 cache placed in front of KV:

@@ -542,6 +542,7 @@ async function verify(): Promise<void> {
     assert.equal(vitehubAuthCalls, 1)
     assert.equal(kvSetCalls.length, 1)
     assert((kvSetCalls[0]?.ttl ?? 0) >= 60, 'KV token cache must enforce at least 60s TTL')
+    assert.match(kvSetCalls[0]?.key ?? '', /^igdb:token:v1:[0-9a-f]{64}$/u, 'KV token keys must be namespaced')
     const kvGetsBeforeL1 = kvGetCalls
     const [hubErr2, hubRows2] = await hubClient.query('games').fields('name').limit(1)
     assert.equal(hubErr2, undefined)
