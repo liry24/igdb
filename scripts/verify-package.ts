@@ -456,6 +456,7 @@ async function verify(): Promise<void> {
         return Response.json([{ id: 9, name: 'ViteHub Game' }])
     }
     const hubClient = vitehubApi.useIgdb({ fetch: vitehubFetch })
+    assert.equal(hubClient.mode(), 'live')
     const [hubErr1, hubRows1] = await hubClient.query('games').fields('name').limit(1)
     assert.equal(hubErr1, undefined)
     assert.equal(hubRows1?.[0]?.name, 'ViteHub Game')
@@ -475,6 +476,8 @@ async function verify(): Promise<void> {
     assert.equal(kvGetCalls, kvGetsBeforeL1 + 1)
 
     currentServerEnv = {}
+    assert.equal(vitehubApi.useIgdb({ dev: true }).mode(), 'emulator')
+    assert.equal(vitehubApi.useIgdb({ dev: false }).mode(), 'unconfigured')
     const [devErr, devRows] = await vitehubApi
         .useIgdb({ dev: true })
         .query('games')

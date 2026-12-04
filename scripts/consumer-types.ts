@@ -7,6 +7,7 @@ import type { EmulatorDataset, IgdbEmulatorOptions, IgdbEmulatorQueryContext } f
 import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb } from '@liry24/igdb/vitehub'
 import type {
     IgdbEnvDeclarationMap,
+    IgdbMode,
     IgdbResult,
     IgdbResultError,
     ViteHubIgdbClient,
@@ -152,6 +153,10 @@ export type HubResultType = Expect<
     Equal<typeof hubResult, IgdbResult<{ id: number; name?: string; cover?: { id: number; image_id?: string } }[]>>
 >
 void kvTokenCache
+
+const hubMode: IgdbMode = hubClient.mode()
+void hubMode
+export type HubModeType = Expect<Equal<ReturnType<ViteHubIgdbClient['mode']>, 'live' | 'emulator' | 'unconfigured'>>
 
 // @ts-expect-error Unknown endpoints are rejected on useIgdb().
 hubClient.query('not_an_endpoint')

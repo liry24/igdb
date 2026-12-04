@@ -9,6 +9,7 @@ export type {
     IgdbEnvSources,
     IgdbEnvVariableDeclaration,
     IgdbErrorDataMap,
+    IgdbMode,
     IgdbResolvedEnv,
     IgdbResult,
     IgdbResultError,

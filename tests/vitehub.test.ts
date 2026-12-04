@@ -4,7 +4,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createIgdbEmulator } from '../src/emulator.js'
 import { createIgdbClient, createMemoryTokenCache, eq, IgdbError } from '../src/index.js'
-import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb, type ViteHubKvLike } from '../src/vitehub.js'
+import {
+    createKvTokenCache,
+    igdbEnv,
+    igdbErrors,
+    useIgdb,
+    type IgdbMode,
+    type ViteHubIgdbOptions,
+    type ViteHubKvLike,
+} from '../src/vitehub.js'
 
 const { mockServerEnvState, mockDefaultKvState } = vi.hoisted(() => ({
     mockServerEnvState: {
@@ -506,6 +514,83 @@ describe('useIgdb()', () => {
         expect(() => igdb.query('games').offset(-1)).toThrow(RangeError)
         // @ts-expect-error Testing runtime guard for non-searchable endpoint
         expect(() => igdb.query('covers').search('zelda')).toThrow(TypeError)
+    })
+
+    it('reports the answering source with mode() and agrees with execution', async () => {
+        const liveRows = [{ id: 5 }]
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === tokenUrl) return tokenResponse()
+            return Response.json(liveRows)
+        })
+        const cases: { readonly name: string; readonly options: ViteHubIgdbOptions; readonly mode: IgdbMode }[] = [
+            { name: 'access token', options: { clientId: 'cid', accessToken: 'tok' }, mode: 'live' },
+            { name: 'client secret', options: { clientId: 'cid', clientSecret: secretValue, kv: false }, mode: 'live' },
+            { name: 'dev without credentials', options: { dev: true, env: {} }, mode: 'emulator' },
+            { name: 'prod without credentials', options: { dev: false, env: {} }, mode: 'unconfigured' },
+            {
+                name: 'prod with whitespace-only and multi-line values',
+                options: { dev: false, env: { clientId: '  ', clientSecret: 'secret\nvalue' } },
+                mode: 'unconfigured',
+            },
+            {
+                name: 'dev with whitespace-only and multi-line values',
+                options: { dev: true, env: { clientId: '  ', clientSecret: 'secret\nvalue' } },
+                mode: 'emulator',
+            },
+            { name: 'client ID without a credential', options: { dev: false, clientId: 'cid' }, mode: 'unconfigured' },
+            {
+                name: 'emulator: true',
+                options: { clientId: 'cid', accessToken: 'tok', emulator: true },
+                mode: 'emulator',
+            },
+            { name: 'emulator instance', options: { emulator: createIgdbEmulator() }, mode: 'emulator' },
+            { name: 'emulator options', options: { emulator: { mode: 'merge' } }, mode: 'emulator' },
+            { name: 'emulator: false in dev', options: { dev: true, env: {}, emulator: false }, mode: 'unconfigured' },
+            {
+                name: 'env emulator flag',
+                options: { env: { clientId: 'cid', accessToken: 'tok', emulator: true } },
+                mode: 'emulator',
+            },
+            {
+                name: 'env emulator flag off in dev',
+                options: { dev: true, env: { emulator: false } },
+                mode: 'unconfigured',
+            },
+        ]
+
+        for (const { name, options, mode } of cases) {
+            fetchMock.mockClear()
+            const igdb = useIgdb({ ...options, fetch: fetchMock })
+            expect(igdb.mode(), name).toBe(mode)
+            expect(fetchMock, `${name}: mode() must not perform I/O`).not.toHaveBeenCalled()
+
+            const [error, rows] = await igdb.query('games').limit(1)
+            const fetched = fetchMock.mock.calls.length > 0
+            let observed: IgdbMode | 'unexpected' = 'unexpected'
+            if (igdbErrors.IGDB_CONFIG_MISSING.is(error) && !fetched) observed = 'unconfigured'
+            else if (error === undefined && fetched && rows?.[0]?.id === liveRows[0]?.id) observed = 'live'
+            else if (error === undefined && !fetched && rows?.length === 1) observed = 'emulator'
+            expect(observed, name).toBe(mode)
+        }
+    })
+
+    it('resolves mode() from useServerEnv() on every call', () => {
+        let group: Record<string, unknown> = {}
+        mockServerEnvState.resolver = () => ({ igdb: group })
+        const igdb = useIgdb({ dev: false })
+
+        expect(igdb.mode()).toBe('unconfigured')
+        group = { clientId: 'cid', clientSecret: new SecretEnv(secretValue) }
+        expect(igdb.mode()).toBe('live')
+        group = { clientId: 'cid', clientSecret: new SecretEnv('  ') }
+        expect(igdb.mode()).toBe('unconfigured')
+    })
+
+    it('throws from mode() and execution alike when env supplies both credential modes', async () => {
+        const igdb = useIgdb({ env: { clientId: 'cid', accessToken: 'tok', clientSecret: secretValue } })
+        expect(() => igdb.mode()).toThrow(TypeError)
+        await expect(igdb.query('games').limit(1).execute()).rejects.toThrow(TypeError)
     })
 
     it('rethrows emulator onQuery non-IgdbError errors instead of swallowing programming bugs', async () => {

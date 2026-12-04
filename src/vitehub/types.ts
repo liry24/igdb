@@ -120,6 +120,14 @@ export interface IgdbEnvOptions {
     readonly sources?: IgdbEnvSources | undefined
 }
 
+/**
+ * Source that answers `useIgdb()` queries, as reported by `ViteHubIgdbClient.mode()`:
+ * - `'live'`: the IGDB API with the resolved Twitch credentials
+ * - `'emulator'`: `@liry24/igdb/emulator`
+ * - `'unconfigured'`: no usable credentials, so queries return `IGDB_CONFIG_MISSING`
+ */
+export type IgdbMode = 'live' | 'emulator' | 'unconfigured'
+
 /** Error codes produced by `@liry24/igdb/vitehub`. */
 export type IgdbViteHubErrorCode =
     | 'IGDB_CONFIG_MISSING'
