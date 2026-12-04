@@ -39,6 +39,10 @@
             "types": "./dist/emulator.d.ts",
             "default": "./dist/emulator.js"
         },
+        "./images": {
+            "types": "./dist/images.d.ts",
+            "default": "./dist/images.js"
+        },
         "./vitehub": {
             "types": "./dist/vitehub.d.ts",
             "default": "./dist/vitehub.js"

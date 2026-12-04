@@ -105,6 +105,20 @@ const [error, games] = await useIgdb()
 - If the caller's `signal` aborts, that call returns `IGDB_ABORTED`, but the shared request continues and its result is still cached.
 - Call `.cache(false)` to remove caching from a derived query.
 
+### Image URLs
+
+`@liry24/igdb/images` builds IGDB image CDN URLs. It has no imports, so it is safe to use in browser code:
+
+```ts
+import { igdbImageUrl } from '@liry24/igdb/images'
+
+igdbImageUrl(game.cover?.image_id, 'cover_big') // https://images.igdb.com/igdb/image/upload/t_cover_big/co1wyy.jpg
+igdbImageUrl(game.cover?.image_id, 'cover_big_2x', { format: 'webp' })
+igdbImageUrl('//images.igdb.com/igdb/image/upload/t_thumb/co1wyy.jpg', 'screenshot_med') // replaces the size
+```
+
+The first argument is an `image_id` or an existing IGDB image URL. For `null`, `undefined`, or a value that is neither a valid `image_id` nor an `images.igdb.com` image URL, it returns `undefined`. Sizes are `cover_small`, `cover_big`, `screenshot_med`, `screenshot_big`, `screenshot_huge`, `logo_med`, `thumb`, `micro`, `720p`, `1080p`, their `_2x` retina variants, and `original`. An unknown size or format throws `TypeError`.
+
 ## Filters, sorting, and execution
 
 Queries are immutable and reusable. Awaiting a query executes a fresh request; call `.build()` to inspect the APICalypse string or `.execute()` to pass per-request options:

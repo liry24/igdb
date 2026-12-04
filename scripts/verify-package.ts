@@ -94,6 +94,8 @@ async function verify(): Promise<void> {
         'package/THIRD_PARTY_NOTICES.md',
         'package/dist/emulator.d.ts',
         'package/dist/emulator.js',
+        'package/dist/images.d.ts',
+        'package/dist/images.js',
         'package/dist/index.d.ts',
         'package/dist/index.js',
         'package/dist/vitehub.d.ts',
@@ -133,6 +135,7 @@ async function verify(): Promise<void> {
     assert.deepEqual(manifest.exports, {
         '.': { types: './dist/index.d.ts', default: './dist/index.js' },
         './emulator': { types: './dist/emulator.d.ts', default: './dist/emulator.js' },
+        './images': { types: './dist/images.d.ts', default: './dist/images.js' },
         './vitehub': { types: './dist/vitehub.d.ts', default: './dist/vitehub.js' },
     })
     for (const field of ['dependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies']) {
@@ -161,13 +164,17 @@ async function verify(): Promise<void> {
     const emulatorDeclarations = entries.get('package/dist/emulator.d.ts')!
     const vitehubRuntime = entries.get('package/dist/vitehub.js')!
     const vitehubDeclarations = entries.get('package/dist/vitehub.d.ts')!
+    const imagesRuntime = entries.get('package/dist/images.js')!
+    const imagesDeclarations = entries.get('package/dist/images.d.ts')!
     assert(runtime.length > 0 && declarations.length > 0, 'Main build output must not be empty')
     assert(emulatorRuntime.length > 0 && emulatorDeclarations.length > 0, 'Emulator build output must not be empty')
     assert(vitehubRuntime.length > 0 && vitehubDeclarations.length > 0, 'ViteHub build output must not be empty')
+    assert(imagesRuntime.length > 0 && imagesDeclarations.length > 0, 'Images build output must not be empty')
 
     const runtimeText = runtime.toString('utf8')
     const emulatorText = emulatorRuntime.toString('utf8')
     const vitehubText = vitehubRuntime.toString('utf8')
+    const imagesText = imagesRuntime.toString('utf8')
     for (const fixtureToken of ['street-fighter-6', 'hollow-knight-silksong', 'monster-hunter-wilds', 'valorant']) {
         assert(!runtimeText.includes(fixtureToken), `Main bundle must not include emulator fixture "${fixtureToken}"`)
     }
@@ -235,6 +242,30 @@ async function verify(): Promise<void> {
         throw new Error('Runtime module dependencies are not allowed')
     })
     await emulatorModule.evaluate()
+
+    // The images subpath is browser-safe: no imports and only standard globals.
+    const imagesModule = new vm.SourceTextModule(imagesText, {
+        context,
+        importModuleDynamically: (): never => {
+            throw new Error('Runtime dynamic imports are not allowed')
+        },
+    })
+    assert.deepEqual(imagesModule.dependencySpecifiers, [], 'The images bundle must have no imports')
+    await imagesModule.link((): never => {
+        throw new Error('Runtime module dependencies are not allowed')
+    })
+    await imagesModule.evaluate()
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated images build is exercised against the source module's public contract.
+    const imagesApi = imagesModule.namespace as typeof import('../src/images.js')
+    assert.equal(
+        imagesApi.igdbImageUrl('co1wyy', 'cover_big_2x'),
+        'https://images.igdb.com/igdb/image/upload/t_cover_big_2x/co1wyy.jpg',
+    )
+    assert.equal(
+        imagesApi.igdbImageUrl('//images.igdb.com/igdb/image/upload/t_thumb/co1wyy.jpg', 'thumb', { format: 'webp' }),
+        'https://images.igdb.com/igdb/image/upload/t_thumb/co1wyy.webp',
+    )
+    assert.equal(imagesApi.igdbImageUrl('../co1wyy', 'thumb'), undefined)
 
     let currentServerEnv: Record<string, unknown> = {
         igdb: {
@@ -560,10 +591,12 @@ async function verify(): Promise<void> {
             vitehubBytes: vitehubRuntime.length,
             vitehubGzipBytes: gzipSync(vitehubRuntime).length,
             vitehubDeclarationBytes: vitehubDeclarations.length,
+            imagesBytes: imagesRuntime.length,
+            imagesGzipBytes: gzipSync(imagesRuntime).length,
             totalDeclarationBytes,
             unpackedBytes,
             tarballBytes: archive.length,
-            runtimeSmoke: 'passed with Web APIs, token cache, isolated emulator, and ViteHub integration',
+            runtimeSmoke: 'passed with Web APIs, token cache, isolated emulator, image URLs, and ViteHub integration',
         },
         null,
         2,

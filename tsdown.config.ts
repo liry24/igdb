@@ -9,7 +9,7 @@ const coreEmulatorJsPath = resolve('src/emulator.js')
 
 export default defineConfig([
     {
-        entry: ['src/index.ts', 'src/emulator.ts'],
+        entry: ['src/index.ts', 'src/emulator.ts', 'src/images.ts'],
         format: 'esm',
         platform: 'neutral',
         target: 'es2022',

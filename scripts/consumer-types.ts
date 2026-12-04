@@ -4,6 +4,8 @@ import { and, arrayOverlaps, createIgdbClient, createMemoryTokenCache, desc, eq,
 import type { Endpoint, Game, IgdbEmulator, IgdbToken, IgdbTokenCache } from '@liry24/igdb'
 import { createIgdbEmulator, defaultEmulatorAliases, defaultEmulatorDataset } from '@liry24/igdb/emulator'
 import type { EmulatorDataset, IgdbEmulatorOptions, IgdbEmulatorQueryContext } from '@liry24/igdb/emulator'
+import { igdbImageUrl } from '@liry24/igdb/images'
+import type { IgdbImageFormat, IgdbImageSize, IgdbImageUrlOptions } from '@liry24/igdb/images'
 import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb } from '@liry24/igdb/vitehub'
 import type {
     IgdbCacheOptions,
@@ -120,6 +122,23 @@ createIgdbClient({ emulator, accessToken: 'consumer-token' })
 
 // @ts-expect-error emulator cannot be combined with fetch.
 createIgdbClient({ emulator, fetch: fetchMock })
+
+// @liry24/igdb/images consumer checks
+const imageSize: IgdbImageSize = 'cover_big_2x'
+const imageFormat: IgdbImageFormat = 'webp'
+const imageOptions: IgdbImageUrlOptions = { format: imageFormat }
+const coverUrl = igdbImageUrl(row.cover?.image_id, imageSize, imageOptions)
+export type CoverUrlType = Expect<Equal<typeof coverUrl, string | undefined>>
+igdbImageUrl(null, 'original')
+
+// @ts-expect-error Unknown image sizes are rejected.
+igdbImageUrl('co1wyy', 'huge')
+
+// @ts-expect-error original has no retina variant.
+igdbImageUrl('co1wyy', 'original_2x')
+
+// @ts-expect-error Unknown image formats are rejected.
+igdbImageUrl('co1wyy', 'thumb', { format: 'gif' })
 
 // @liry24/igdb/vitehub consumer checks
 const declaredEnv: IgdbEnvDeclarationMap = igdbEnv({ optional: true })
