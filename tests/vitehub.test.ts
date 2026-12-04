@@ -381,6 +381,23 @@ describe('createKvTokenCache()', () => {
         ])
     })
 
+    it('returns default L1 hits synchronously and promotes L2 KV hits to L1', async () => {
+        const mock = createMockKv()
+        const token = { accessToken: 'sync-tok', expiresAt: Date.now() + 600_000 }
+        mock.data.set('sync-default:k1', token)
+        const cache = createKvTokenCache({ kv: mock.kv, prefix: 'sync-default:' })
+
+        const missResult = cache.get('k1')
+        expect(missResult).toBeInstanceOf(Promise)
+        expect(await missResult).toEqual(token)
+        expect(mock.getCalls).toEqual(['sync-default:k1'])
+
+        const hitResult = cache.get('k1')
+        expect(hitResult).not.toBeInstanceOf(Promise)
+        expect(hitResult).toEqual(token)
+        expect(mock.getCalls).toHaveLength(1)
+    })
+
     it('rejects invalid options', () => {
         expect(() => createKvTokenCache({ prefix: 'bad\n' })).toThrow(TypeError)
         expect(() => createKvTokenCache({ minTtlSeconds: 0 })).toThrow(TypeError)
@@ -749,6 +766,36 @@ describe('useIgdb()', () => {
         expect(igdbErrors.IGDB_RATE_LIMITED.is(err)).toBe(true)
         expect(err?.data).toEqual({ status: 429, retryAfter: 3 })
     })
+
+    it('reuses OAuth tokens across queries when kv is false', async () => {
+        let authCalls = 0
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (input) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+            if (url === tokenUrl) {
+                authCalls += 1
+                return tokenResponse('reused-tok')
+            }
+            return Response.json([{ id: 1 }])
+        })
+
+        const igdb = useIgdb({ clientId: 'cid', clientSecret: secretValue, kv: false, fetch: fetchMock })
+        expect(await igdb.query('games').limit(1)).toEqual([undefined, [{ id: 1 }]])
+        expect(await igdb.query('games').limit(1)).toEqual([undefined, [{ id: 1 }]])
+        expect(authCalls).toBe(1)
+    })
+
+    it('skips useServerEnv() when explicit credentials and emulator: false are supplied', async () => {
+        const envSpy = vi.fn<() => Record<string, unknown>>(() => {
+            throw new Error('useServerEnv should not be called')
+        })
+        mockServerEnvState.resolver = envSpy
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 10 }]))
+
+        const igdb = useIgdb({ clientId: 'cid', accessToken: 'tok', emulator: false, fetch: fetchMock })
+        expect(igdb.mode()).toBe('live')
+        expect(await igdb.query('games').limit(1)).toEqual([undefined, [{ id: 10 }]])
+        expect(envSpy).not.toHaveBeenCalled()
+    })
 })
 
 function liveClient(fetchMock: typeof globalThis.fetch): ReturnType<typeof useIgdb> {
@@ -898,6 +945,17 @@ describe('ViteHubIgdbQuery.cache()', () => {
         expect(fetchMock).toHaveBeenCalledTimes(1)
         // Equal options reuse one cached function, so in-flight requests are shared across query instances.
         expect(mockCacheState.definitions).toHaveLength(1)
+    })
+
+    it('treats empty tags arrays as untagged and shares the runner', async () => {
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 2 }]))
+        const igdb = liveClient(fetchMock)
+
+        await igdb.query('games').limit(1).cache({ maxAge: 60, name: 'test-empty-tags', tags: [] })
+        await igdb.query('platforms').limit(1).cache({ maxAge: 60, name: 'test-empty-tags' })
+
+        expect(mockCacheState.definitions).toHaveLength(1)
+        expect(mockCacheState.definitions[0]).not.toHaveProperty('tags')
     })
 
     it('validates cache options synchronously', () => {

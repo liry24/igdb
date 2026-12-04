@@ -28,6 +28,8 @@ type DefineCachedFunction = (
 const textEncoder: TextEncoder = /* @__PURE__ */ new TextEncoder()
 const cachedRunners: Map<string, CachedRunner> = /* @__PURE__ */ new Map()
 const tagFunctionIds: WeakMap<object, number> = /* @__PURE__ */ new WeakMap()
+const runCachedCallback = (_key: string, run: RunRows): Promise<unknown[]> => run()
+const identityCacheKey = (key: string): string => key
 let nextTagFunctionId = 0
 let cacheModule: Promise<DefineCachedFunction> | undefined
 
@@ -44,7 +46,7 @@ function validateTags(tags: CacheTags | undefined): CacheTags | undefined {
     if (!Array.isArray(tags) || !tags.every((tag: unknown) => typeof tag === 'string' && tag !== '')) {
         throw new TypeError('cache tags must be an array of non-empty strings or a function returning one.')
     }
-    return Object.freeze([...tags])
+    return tags.length === 0 ? undefined : Object.freeze([...tags])
 }
 
 function tagsId(tags: CacheTags | undefined): unknown {
@@ -122,7 +124,7 @@ async function getCachedRunner(options: NormalizedCacheOptions): Promise<CachedR
     const runnerOptions: Record<string, unknown> = {
         name: options.name,
         maxAge: options.maxAge,
-        getKey: (key: string): string => key,
+        getKey: identityCacheKey,
     }
     if (options.staleMaxAge !== undefined) runnerOptions.staleMaxAge = options.staleMaxAge
     if (options.swr !== undefined) runnerOptions.swr = options.swr
@@ -133,7 +135,7 @@ async function getCachedRunner(options: NormalizedCacheOptions): Promise<CachedR
                 ? (_key: string, _run: RunRows, context: IgdbCacheTagContext) => tags(context)
                 : tags
     }
-    const runner = defineCachedFunction((_key, run) => run(), runnerOptions)
+    const runner = defineCachedFunction(runCachedCallback, runnerOptions)
     return setBounded(cachedRunners, options.id, runner, MAX_CACHED_RUNNERS)
 }
 

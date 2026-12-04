@@ -41,7 +41,7 @@ interface QueryClauses<E extends Endpoint> {
 
 type QueryExecutor<E extends Endpoint> = (
     endpoint: E,
-    preview: { readonly build: () => string },
+    query: { build(): string },
     clauses: QueryClauses<E>,
     options?: RequestOptions,
 ) => Promise<IgdbResult<unknown[]>>
@@ -162,14 +162,14 @@ function replayQuery<E extends Endpoint>(
     client: IgdbClient,
     endpoint: E,
     { fields, where, orderBy, search, limit, offset }: QueryClauses<E>,
-): IgdbQuery<E, string> {
+): { execute(options?: RequestOptions): Promise<unknown[]> } {
     let query = client.query(endpoint)
     if (where !== undefined) query = query.where(() => where)
     if (orderBy !== undefined) query = query.orderBy(() => orderBy)
     if (search !== undefined) query = query.search(search)
     if (limit !== undefined) query = query.limit(limit)
     if (offset !== undefined) query = query.offset(offset)
-    return applyFields<E, 'id', string>(query, fields ?? ['id'])
+    return fields === undefined ? query : applyFields<E, 'id', string>(query, fields)
 }
 
 /** Resolve with `IGDB_ABORTED` when `signal` aborts, without cancelling the shared `result`. */
@@ -227,6 +227,7 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
     readonly #preview: IgdbQuery<E, Selection>
     readonly #clauses: QueryClauses<E>
     readonly #run: QueryExecutor<E>
+    #built: string | undefined
 
     /** @internal Construct queries with `useIgdb().query()`. */
     constructor(endpoint: E, preview: IgdbQuery<E, Selection>, clauses: QueryClauses<E>, run: QueryExecutor<E>) {
@@ -298,13 +299,13 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
 
     /** Serialize the APICalypse query synchronously without fetching or acquiring a token. */
     build(): string {
-        return this.#preview.build()
+        return (this.#built ??= this.#preview.build())
     }
 
     /** Execute the query and return a ViteHub `[error, data]` Result tuple. */
     async execute(options?: RequestOptions): Promise<IgdbResult<QueryResult<E, Selection>[]>> {
         if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
-        const result = await this.#run(this.#endpoint, this.#preview, this.#clauses, options)
+        const result = await this.#run(this.#endpoint, this, this.#clauses, options)
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Projection matches Selection on success.
         return result as IgdbResult<QueryResult<E, Selection>[]>
     }
@@ -349,6 +350,15 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
 
     let cachedEmulator: IgdbEmulator | undefined = isIgdbEmulator(options.emulator) ? options.emulator : undefined
     let resolvedKvCache: IgdbTokenCache | undefined = options.tokenCache
+    let cachedLive:
+        | {
+              readonly auth: 'accessToken' | 'clientSecret'
+              readonly clientId: string
+              readonly credential: string
+              readonly client: IgdbClient
+          }
+        | undefined
+    let cachedEmulatorClient: { readonly emulator: IgdbEmulator; readonly client: IgdbClient } | undefined
 
     function getTokenCache(): IgdbTokenCache | undefined {
         if (resolvedKvCache) return resolvedKvCache
@@ -373,26 +383,50 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
         return cachedEmulator
     }
 
-    function createLiveClient(plan: LiveExecutionPlan): IgdbClient {
+    function getLiveClient(plan: LiveExecutionPlan): IgdbClient {
+        if (
+            cachedLive !== undefined &&
+            cachedLive.auth === plan.auth &&
+            cachedLive.clientId === plan.clientId &&
+            cachedLive.credential === plan.credential
+        ) {
+            return cachedLive.client
+        }
         const shared = {
             clientId: plan.clientId,
             ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
             ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
         }
+        let client: IgdbClient
         if (plan.auth === 'accessToken') {
-            return createIgdbClient({ ...shared, accessToken: plan.credential })
+            client = createIgdbClient({ ...shared, accessToken: plan.credential })
+        } else {
+            const tokenCache = getTokenCache()
+            client = createIgdbClient({
+                ...shared,
+                clientSecret: plan.credential,
+                ...(tokenCache === undefined ? {} : { tokenCache }),
+            })
         }
-        const tokenCache = getTokenCache()
-        return createIgdbClient({
-            ...shared,
-            clientSecret: plan.credential,
-            ...(tokenCache === undefined ? {} : { tokenCache }),
+        cachedLive = { auth: plan.auth, clientId: plan.clientId, credential: plan.credential, client }
+        return client
+    }
+
+    function getEmulatorClient(emulator: IgdbEmulator): IgdbClient {
+        if (cachedEmulatorClient?.emulator === emulator) {
+            return cachedEmulatorClient.client
+        }
+        const client = createIgdbClient({
+            emulator,
+            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         })
+        cachedEmulatorClient = { emulator, client }
+        return client
     }
 
     async function executeQuery<E extends Endpoint>(
         endpoint: E,
-        preview: { readonly build: () => string },
+        query: { build(): string },
         clauses: QueryClauses<E>,
         requestOptions?: RequestOptions,
     ): Promise<IgdbResult<unknown[]>> {
@@ -409,19 +443,16 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
             return executeCached(
                 clauses.cache,
                 endpoint,
-                preview.build(),
-                (sharedOptions) => replayQuery(createLiveClient(plan), endpoint, clauses).execute(sharedOptions),
+                query.build(),
+                (sharedOptions) => replayQuery(getLiveClient(plan), endpoint, clauses).execute(sharedOptions),
                 requestOptions,
             )
         }
 
         const client =
             plan.mode === 'emulator'
-                ? createIgdbClient({
-                      emulator: plan.emulator ?? (await getOrCreateEmulator()),
-                      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
-                  })
-                : createLiveClient(plan)
+                ? getEmulatorClient(plan.emulator ?? (await getOrCreateEmulator()))
+                : getLiveClient(plan)
 
         try {
             const rows = await replayQuery(client, endpoint, clauses).execute(requestOptions)

@@ -8,6 +8,14 @@ const DEFAULT_MIN_TTL_SECONDS = 60
 const namedL1Caches: Map<string, IgdbTokenCache> = /* @__PURE__ */ new Map()
 const customHandleL1Caches: WeakMap<ViteHubKvLike, Map<string, IgdbTokenCache>> = /* @__PURE__ */ new WeakMap()
 
+function isPromiseLike<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
+    return (
+        (typeof value === 'object' || typeof value === 'function') &&
+        value !== null &&
+        typeof Reflect.get(value, 'then') === 'function'
+    )
+}
+
 function isValidToken(value: unknown): value is IgdbToken {
     if (!isRecord(value)) return false
     const accessToken: unknown = Reflect.get(value, 'accessToken')
@@ -88,6 +96,7 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
     async function getStore(): Promise<ViteHubKvLike> {
         if (resolvedStore) return resolvedStore
         const mod = await import('vite-hub/kv')
+        if (resolvedStore) return resolvedStore
         const handle: ViteHubKvLike = typeof kvOption === 'string' ? mod.kv.store(kvOption) : mod.kv
         resolvedStore = handle
         return handle
@@ -100,32 +109,44 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
         }
     }
 
-    return {
-        async get(key: string): Promise<IgdbToken | undefined> {
-            const fullKey = `${prefix}${key}`
-            const l1Hit = l1 ? await l1.get(fullKey) : undefined
-            if (isValidToken(l1Hit)) {
-                return { accessToken: l1Hit.accessToken, expiresAt: l1Hit.expiresAt }
-            }
-
-            let raw: unknown
-            try {
-                const store = await getStore()
-                const [error, value] = await store.get(fullKey)
-                if (error !== undefined && error !== null) {
-                    handleKvError(error, 'get')
-                    return undefined
-                }
-                raw = value
-            } catch (error) {
+    async function getFromKv(fullKey: string): Promise<IgdbToken | undefined> {
+        let raw: unknown
+        try {
+            const store = await getStore()
+            const [error, value] = await store.get(fullKey)
+            if (error !== undefined && error !== null) {
                 handleKvError(error, 'get')
                 return undefined
             }
+            raw = value
+        } catch (error) {
+            handleKvError(error, 'get')
+            return undefined
+        }
 
-            if (!isValidToken(raw)) return undefined
-            const token: IgdbToken = { accessToken: raw.accessToken, expiresAt: raw.expiresAt }
-            if (l1) await l1.set(fullKey, token)
-            return token
+        if (!isValidToken(raw)) return undefined
+        const token: IgdbToken = { accessToken: raw.accessToken, expiresAt: raw.expiresAt }
+        if (l1) await l1.set(fullKey, token)
+        return token
+    }
+
+    return {
+        get(key: string): IgdbToken | undefined | Promise<IgdbToken | undefined> {
+            const fullKey = `${prefix}${key}`
+            if (l1) {
+                const rawL1 = l1.get(fullKey)
+                if (isPromiseLike(rawL1)) {
+                    return Promise.resolve(rawL1).then((l1Hit) =>
+                        isValidToken(l1Hit)
+                            ? { accessToken: l1Hit.accessToken, expiresAt: l1Hit.expiresAt }
+                            : getFromKv(fullKey),
+                    )
+                }
+                if (isValidToken(rawL1)) {
+                    return { accessToken: rawL1.accessToken, expiresAt: rawL1.expiresAt }
+                }
+            }
+            return getFromKv(fullKey)
         },
 
         async set(key: string, token: IgdbToken): Promise<void> {
