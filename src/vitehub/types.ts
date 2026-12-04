@@ -1,5 +1,5 @@
 import type { IgdbEmulatorOptions } from '../emulator.js'
-import type { IgdbEmulator, IgdbErrorPhase, IgdbTokenCache } from '../index.js'
+import type { Endpoint, IgdbEmulator, IgdbErrorPhase, IgdbTokenCache } from '../index.js'
 
 /** Minimal structural representation of ViteHub's `SecretEnv<T>` so consumers do not require Node/ViteHub ambient types. */
 export interface ViteHubSecretLike<T = string> {
@@ -127,6 +127,35 @@ export interface IgdbEnvOptions {
  * - `'unconfigured'`: no usable credentials, so queries return `IGDB_CONFIG_MISSING`
  */
 export type IgdbMode = 'live' | 'emulator' | 'unconfigured'
+
+/** Query details passed to a function form of `IgdbCacheOptions.tags`. */
+export interface IgdbCacheTagContext {
+    readonly endpoint: Endpoint
+    /** APICalypse body, the same string as `.build()`. */
+    readonly query: string
+}
+
+/**
+ * Options for `ViteHubIgdbQuery.cache()`, passed to `defineCachedFunction()` from `vite-hub/cache`.
+ * Only live IGDB results are cached; emulator and unconfigured executions bypass the cache.
+ */
+export interface IgdbCacheOptions {
+    /** Seconds a stored result stays fresh. */
+    readonly maxAge: number
+    /** Seconds after `maxAge` that a stale result may be served while it revalidates, or `-1` for no limit. */
+    readonly staleMaxAge?: number | undefined
+    /** Serve a stale result while revalidating in the background. Default: the `vite-hub/cache` default. */
+    readonly swr?: boolean | undefined
+    /** Seconds after `maxAge` during which an IGDB error returns the stored result instead of the error. */
+    readonly staleIfError?: number | undefined
+    /** Tags for `invalidateTag()` from `vite-hub/cache`. None by default; each tag costs one storage read per call. */
+    readonly tags?:
+        | readonly string[]
+        | ((context: IgdbCacheTagContext) => readonly string[] | Promise<readonly string[]>)
+        | undefined
+    /** Cached function name used in storage keys. Default: `'igdb'`. */
+    readonly name?: string | undefined
+}
 
 /** Error codes produced by `@liry24/igdb/vitehub`. */
 export type IgdbViteHubErrorCode =

@@ -39,6 +39,7 @@ export default defineConfig([
                 coreEmulatorPath,
                 coreIndexJsPath,
                 coreEmulatorJsPath,
+                'vite-hub/cache',
                 'vite-hub/env',
                 'vite-hub/kv',
                 'vite-hub/runtime',

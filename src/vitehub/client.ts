@@ -13,10 +13,18 @@ import {
     type RequestOptions,
     type ValidateFields,
 } from '../index.js'
+import { normalizeCacheOptions, runCached, type NormalizedCacheOptions } from './cache.js'
 import { resolveIgdbConfiguration, type ResolvedIgdbConfiguration } from './env.js'
 import { igdbErrors, mapIgdbError } from './errors.js'
 import { createKvTokenCache } from './kv-cache.js'
-import type { IgdbMode, IgdbResult, KvTokenCacheOptions, ViteHubIgdbOptions, ViteHubKvLike } from './types.js'
+import type {
+    IgdbCacheOptions,
+    IgdbMode,
+    IgdbResult,
+    KvTokenCacheOptions,
+    ViteHubIgdbOptions,
+    ViteHubKvLike,
+} from './types.js'
 
 const EMULATOR_TRANSPORT: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/emulator-transport')
 
@@ -35,6 +43,7 @@ interface QueryClauses<E extends Endpoint> {
     readonly search?: Parameters<IgdbQuery<E>['search']>[0] | undefined
     readonly limit?: number | undefined
     readonly offset?: number | undefined
+    readonly cache?: NormalizedCacheOptions | undefined
 }
 
 type QueryExecutor<E extends Endpoint> = (
@@ -224,6 +233,49 @@ function replayQuery<E extends Endpoint>(
     return applyFields<E, 'id', string>(query, ['id'])
 }
 
+/** Resolve with `IGDB_ABORTED` when `signal` aborts, without cancelling the shared `result`. */
+function detachOnAbort(
+    result: Promise<IgdbResult<unknown[]>>,
+    signal: AbortSignal | undefined,
+): Promise<IgdbResult<unknown[]>> {
+    if (signal === undefined) return result
+    return new Promise<IgdbResult<unknown[]>>((resolve, reject) => {
+        const onAbort = (): void => resolve([igdbErrors.IGDB_ABORTED({ phase: 'request' }), undefined])
+        signal.addEventListener('abort', onAbort, { once: true })
+        if (signal.aborted) onAbort()
+        void result.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+    })
+}
+
+/**
+ * Execute a live query through `vite-hub/cache`. The shared run never receives the caller's signal,
+ * so one caller aborting does not cancel the request other callers (and the cache) are waiting on.
+ */
+function executeCached<E extends Endpoint>(
+    cache: NormalizedCacheOptions,
+    endpoint: E,
+    query: IgdbQuery<E, string>,
+    requestOptions: RequestOptions | undefined,
+): Promise<IgdbResult<unknown[]>> {
+    const sharedOptions: RequestOptions | undefined =
+        requestOptions?.timeoutMs === undefined ? undefined : { timeoutMs: requestOptions.timeoutMs }
+    const shared = runCached(cache, endpoint, query.build(), async () => {
+        try {
+            return await query.execute(sharedOptions)
+        } catch (error) {
+            // Throwing the Result error lets vite-hub/cache serve stored rows with staleIfError.
+            throw mapIgdbError(error)
+        }
+    }).then(
+        (rows): IgdbResult<unknown[]> => [undefined, rows],
+        (error: unknown): IgdbResult<unknown[]> => {
+            if (igdbErrors.is(error)) return [error, undefined]
+            throw error
+        },
+    )
+    return detachOnAbort(shared, requestOptions?.signal)
+}
+
 /** A ViteHub-native, reusable, immutable IGDB query returning `[error, data]` tuples. */
 export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id'> implements PromiseLike<
     IgdbResult<QueryResult<E, Selection>[]>
@@ -290,6 +342,15 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
     offset(count: number): ViteHubIgdbQuery<E, Selection> {
         const nextPreview = this.#preview.offset(count)
         return this.#with(nextPreview, { offset: count })
+    }
+
+    /**
+     * Cache live results with `defineCachedFunction()` from `vite-hub/cache`, keyed by endpoint and the `.build()` body.
+     * Emulator and unconfigured executions bypass the cache. Pass `false` to remove caching from a derived query.
+     * `vite-hub/cache` needs a Nitro server and is imported on the first cached live execution.
+     */
+    cache(options: IgdbCacheOptions | false): ViteHubIgdbQuery<E, Selection> {
+        return this.#with(this.#preview, { cache: options === false ? undefined : normalizeCacheOptions(options) })
     }
 
     /** Serialize the APICalypse query synchronously without fetching or acquiring a token. */
@@ -407,8 +468,11 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
             })
         }
 
+        const query = replayQuery(client, endpoint, clauses)
+        if (plan.mode === 'live' && clauses.cache !== undefined) {
+            return executeCached(clauses.cache, endpoint, query, requestOptions)
+        }
         try {
-            const query = replayQuery(client, endpoint, clauses)
             const rows = await query.execute(requestOptions)
             return [undefined, rows]
         } catch (error) {

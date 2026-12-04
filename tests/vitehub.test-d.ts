@@ -10,6 +10,8 @@ import {
     igdbEnv,
     igdbErrors,
     useIgdb,
+    type IgdbCacheOptions,
+    type IgdbCacheTagContext,
     type IgdbMode,
     type IgdbResult,
     type IgdbResultError,
@@ -72,7 +74,21 @@ if (error) {
 expectTypeOf(clientWithSecret.mode()).toEqualTypeOf<IgdbMode>()
 expectTypeOf<IgdbMode>().toEqualTypeOf<'live' | 'emulator' | 'unconfigured'>()
 
-// 6. Compile-time rejections mirror core IgdbQuery
+// 6. cache() keeps the query and Result types
+const cacheOptions: IgdbCacheOptions = {
+    maxAge: 60,
+    staleIfError: 600,
+    tags: (context: IgdbCacheTagContext) => [`igdb:${context.endpoint}`, context.query],
+}
+const cachedQuery = query.cache(cacheOptions)
+expectTypeOf(cachedQuery).toEqualTypeOf<typeof query>()
+expectTypeOf(await cachedQuery).toEqualTypeOf<typeof result>()
+expectTypeOf(query.cache(false)).toEqualTypeOf<typeof query>()
+
+// @ts-expect-error maxAge is required.
+query.cache({ staleIfError: 60 })
+
+// 7. Compile-time rejections mirror core IgdbQuery
 // @ts-expect-error Unknown endpoints are rejected.
 clientWithSecret.query('not_an_endpoint')
 

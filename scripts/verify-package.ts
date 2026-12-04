@@ -172,9 +172,11 @@ async function verify(): Promise<void> {
         assert(!runtimeText.includes(fixtureToken), `Main bundle must not include emulator fixture "${fixtureToken}"`)
     }
     assert(!runtimeText.includes('vite-hub/'), 'Main bundle must not reference vite-hub')
+    // vite-hub/cache needs Nitro, so it may only be loaded on demand by query.cache().
     assert(
-        !/(?:from|import\s*\()\s*['"`]vite-hub\/cache['"`]/u.test(vitehubText),
-        'ViteHub bundle must not import vite-hub/cache',
+        !/from\s*['"`]vite-hub\/cache['"`]/u.test(vitehubText) &&
+            /import\(\s*['"`]vite-hub\/cache['"`]\s*\)/u.test(vitehubText),
+        'ViteHub bundle must load vite-hub/cache only through a dynamic import',
     )
     assert(
         (emulatorText.match(/\/\*\s*[#@]__PURE__\s*\*\//gu)?.length ?? 0) >= 2,
@@ -294,6 +296,27 @@ async function verify(): Promise<void> {
         context,
     )
     const viteHubKvSynthetic = await createSyntheticModule(['kv'], () => ({ kv: mockKv }), context)
+    const cacheStore = new Map<string, unknown>()
+    const cacheKeys: string[] = []
+    const viteHubCacheSynthetic = await createSyntheticModule(
+        ['defineCachedFunction'],
+        () => ({
+            defineCachedFunction(
+                fn: (...args: unknown[]) => Promise<unknown>,
+                opts: { name: string; getKey: (...args: unknown[]) => string },
+            ) {
+                return async (...callArgs: unknown[]): Promise<unknown> => {
+                    const key = `${opts.name}:${opts.getKey(...callArgs)}`
+                    cacheKeys.push(key)
+                    if (cacheStore.has(key)) return cacheStore.get(key)
+                    const value = await fn(...callArgs)
+                    cacheStore.set(key, value)
+                    return value
+                }
+            },
+        }),
+        context,
+    )
     const viteHubRuntimeSynthetic = await createSyntheticModule(
         ['defineErrors'],
         () => ({
@@ -348,6 +371,7 @@ async function verify(): Promise<void> {
         importModuleDynamically(specifier): vm.Module {
             if (specifier === './emulator.js') return emulatorModule
             if (specifier === 'vite-hub/kv') return viteHubKvSynthetic
+            if (specifier === 'vite-hub/cache') return viteHubCacheSynthetic
             throw new Error(`Unexpected vitehub dynamic import: ${specifier}`)
         },
     })
@@ -447,12 +471,14 @@ async function verify(): Promise<void> {
     assert.equal(declaredEnv.clientSecret.secret, true)
 
     let vitehubAuthCalls = 0
+    let vitehubQueryCalls = 0
     const vitehubFetch: typeof fetch = async (input) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
         if (url === 'https://id.twitch.tv/oauth2/token') {
             vitehubAuthCalls += 1
             return Response.json({ access_token: 'kv-token', expires_in: 3600 })
         }
+        vitehubQueryCalls += 1
         return Response.json([{ id: 9, name: 'ViteHub Game' }])
     }
     const hubClient = vitehubApi.useIgdb({ fetch: vitehubFetch })
@@ -475,6 +501,17 @@ async function verify(): Promise<void> {
     assert.equal(vitehubAuthCalls, 1, 'L2 KV cache should satisfy fresh isolates without re-authenticating')
     assert.equal(kvGetCalls, kvGetsBeforeL1 + 1)
 
+    const queryCallsBeforeCache = vitehubQueryCalls
+    const cachedHubQuery = hubClient.query('games').fields('name').limit(1).cache({ maxAge: 60 })
+    const [cacheErr1, cacheRows1] = await cachedHubQuery
+    const [cacheErr2, cacheRows2] = await cachedHubQuery
+    assert.equal(cacheErr1, undefined)
+    assert.equal(cacheErr2, undefined)
+    assert.deepEqual(cacheRows2, cacheRows1)
+    assert.equal(vitehubQueryCalls, queryCallsBeforeCache + 1, 'query.cache() must serve repeated live queries')
+    assert.equal(cacheKeys.length, 2)
+    assert.match(cacheKeys[0]!, /^igdb:games:[0-9a-f]{64}$/u)
+
     currentServerEnv = {}
     assert.equal(vitehubApi.useIgdb({ dev: true }).mode(), 'emulator')
     assert.equal(vitehubApi.useIgdb({ dev: false }).mode(), 'unconfigured')
@@ -486,6 +523,9 @@ async function verify(): Promise<void> {
         .limit(1)
     assert.equal(devErr, undefined)
     assert.equal(devRows?.[0]?.slug, 'street-fighter-6')
+    const [devCacheErr] = await vitehubApi.useIgdb({ dev: true }).query('games').limit(1).cache({ maxAge: 60 })
+    assert.equal(devCacheErr, undefined)
+    assert.equal(cacheKeys.length, 2, 'Emulator executions must bypass query.cache()')
 
     const [prodErr, prodRows] = await vitehubApi
         .useIgdb({ dev: false })

@@ -6,6 +6,8 @@ import { createIgdbEmulator, defaultEmulatorAliases, defaultEmulatorDataset } fr
 import type { EmulatorDataset, IgdbEmulatorOptions, IgdbEmulatorQueryContext } from '@liry24/igdb/emulator'
 import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb } from '@liry24/igdb/vitehub'
 import type {
+    IgdbCacheOptions,
+    IgdbCacheTagContext,
     IgdbEnvDeclarationMap,
     IgdbMode,
     IgdbResult,
@@ -153,6 +155,18 @@ export type HubResultType = Expect<
     Equal<typeof hubResult, IgdbResult<{ id: number; name?: string; cover?: { id: number; image_id?: string } }[]>>
 >
 void kvTokenCache
+
+const hubCacheOptions: IgdbCacheOptions = {
+    maxAge: 60,
+    staleIfError: 600,
+    tags: (context: IgdbCacheTagContext) => [`igdb:${context.endpoint}`],
+}
+const cachedHubQuery = hubQuery.cache(hubCacheOptions)
+export type CachedHubQueryType = Expect<Equal<typeof cachedHubQuery, typeof hubQuery>>
+void hubQuery.cache(false)
+
+// @ts-expect-error cache() requires maxAge.
+hubQuery.cache({ staleIfError: 60 })
 
 const hubMode: IgdbMode = hubClient.mode()
 void hubMode

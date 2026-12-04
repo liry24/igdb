@@ -85,7 +85,25 @@ export default defineEventHandler(async (event) => {
 })
 ```
 
-When Twitch credentials are missing in dev/test, `useIgdb()` falls back to `@liry24/igdb/emulator` (in production it returns `IGDB_CONFIG_MISSING`). Call `useIgdb().mode()` inside a request to see which source answers queries: `'live'`, `'emulator'`, or `'unconfigured'`. It uses the same credential checks as query execution, so values that are blank or contain line breaks count as missing. To cache responses with `vite-hub/cache`, wrap your query in `defineCachedFunction()` and `if (error) throw error` so `staleIfError` can serve stale results on upstream failures. Use `createKvTokenCache()` directly if you prefer the core `createIgdbClient()`.
+When Twitch credentials are missing in dev/test, `useIgdb()` falls back to `@liry24/igdb/emulator` (in production it returns `IGDB_CONFIG_MISSING`). Call `useIgdb().mode()` inside a request to see which source answers queries: `'live'`, `'emulator'`, or `'unconfigured'`. It uses the same credential checks as query execution, so values that are blank or contain line breaks count as missing. Use `createKvTokenCache()` directly if you prefer the core `createIgdbClient()`.
+
+Add `.cache()` to a query to cache live results with `vite-hub/cache` (requires a Nitro server):
+
+```ts
+const [error, games] = await useIgdb()
+    .query('games')
+    .fields('id', 'slug', 'name', 'cover.image_id')
+    .search(q)
+    .limit(10)
+    .cache({ maxAge: 3600, staleIfError: 86_400, tags: ['igdb:games'] })
+```
+
+- Results are stored under the endpoint and a SHA-256 of `.build()`. Queries with the same cache options share in-flight requests.
+- Within `staleIfError` seconds after `maxAge`, IGDB errors return the stored result instead of the error. The query still returns `[error, data]`.
+- `tags` (an array, or a function of `{ endpoint, query }`) work with `invalidateTag()`. There are no tags by default, because each tag costs one storage read per call.
+- Only live results are cached. Emulator and unconfigured executions bypass the cache, and `vite-hub/cache` is imported only on the first cached live execution.
+- If the caller's `signal` aborts, that call returns `IGDB_ABORTED`, but the shared request continues and its result is still cached.
+- Call `.cache(false)` to remove caching from a derived query.
 
 ## Filters, sorting, and execution
 

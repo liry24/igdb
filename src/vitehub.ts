@@ -3,6 +3,8 @@ export { igdbEnv } from './vitehub/env.js'
 export { igdbErrors, type IgdbErrorCatalog, type IgdbErrorHandle } from './vitehub/errors.js'
 export { createKvTokenCache } from './vitehub/kv-cache.js'
 export type {
+    IgdbCacheOptions,
+    IgdbCacheTagContext,
     IgdbEnvDeclarationMap,
     IgdbEnvOptions,
     IgdbEnvSource,
