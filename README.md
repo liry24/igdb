@@ -53,7 +53,7 @@ Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customi
 
 ### ViteHub
 
-`@liry24/igdb/vitehub` integrates with `vite-hub` (`>=0.7.0`) for server env secrets (`SecretEnv`), L1+L2 `vite-hub/kv` token caching, dev/test emulator fallback, and `[error, data]` `Result` handling:
+`@liry24/igdb/vitehub` integrates with `vite-hub` (`>=0.7.0`) for server env secrets (`SecretEnv`), L1+L2 `vite-hub/kv` token caching, emulator fallback, and `[error, data]` `Result` handling:
 
 ```ts
 // vite.config.ts or nuxt.config.ts
@@ -85,7 +85,15 @@ export default defineEventHandler(async (event) => {
 })
 ```
 
-When Twitch credentials are missing in dev/test, `useIgdb()` falls back to `@liry24/igdb/emulator` (in production it returns `IGDB_CONFIG_MISSING`). To control the emulator from the environment, declare `IGDB_USE_EMULATOR` with `igdbEnv({ emulator: true })`; it then forces the emulator on or off wherever it is set. The default `igdbEnv()` does not declare it, so a stray value is never read. Call `useIgdb().mode()` inside a request to see which source answers queries: `'live'`, `'emulator'`, or `'unconfigured'`. It uses the same credential checks as query execution, so values that are blank or contain line breaks count as missing. Tokens are stored in KV under `igdb:token:v1:<SHA-256 of the client ID and secret>`, so they stay apart from `vite-hub/cache` entries when both share a store; you do not need a `prefix`. Use `createKvTokenCache()` directly if you prefer the core `createIgdbClient()`.
+When Twitch credentials are missing, `useIgdb()` returns `IGDB_CONFIG_MISSING`. The library does not guess whether it runs in development, so to answer from `@liry24/igdb/emulator` instead, pass `emulator: 'fallback'` based on your app's own flag:
+
+```ts
+const igdb = useIgdb({ emulator: import.meta.dev ? 'fallback' : undefined })
+```
+
+To control the emulator from the environment instead, declare `IGDB_USE_EMULATOR` with `igdbEnv({ emulator: true })`; it then forces the emulator on or off wherever it is set, and an `emulator` option in code takes precedence. The default `igdbEnv()` does not declare it, so a stray value is never read.
+
+Call `useIgdb().mode()` inside a request to see which source answers queries: `'live'`, `'emulator'`, or `'unconfigured'`. It uses the same credential checks as query execution, so values that are blank or contain line breaks count as missing. Tokens are stored in KV under `igdb:token:v1:<SHA-256 of the client ID and secret>`, so they stay apart from `vite-hub/cache` entries when both share a store; you do not need a `prefix`. Use `createKvTokenCache()` directly if you prefer the core `createIgdbClient()`.
 
 Add `.cache()` to a query to cache live results with `vite-hub/cache` (requires a Nitro server):
 

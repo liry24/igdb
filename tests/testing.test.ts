@@ -38,7 +38,7 @@ describe('setIgdbEmulator()', () => {
     it('accepts an emulator instance, returns it, and lets a later call replace it', async () => {
         const first = createIgdbEmulator({ mode: 'replace', data: { games: [{ id: 2, name: 'First' }] } })
         expect(setIgdbEmulator(first)).toBe(first)
-        const igdb = useIgdb({ dev: false, env: {} })
+        const igdb = useIgdb({ env: {} })
         expect(await igdb.query('games').fields('name').limit(1)).toEqual([undefined, [{ id: 2, name: 'First' }]])
 
         setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 3, name: 'Second' }] } })

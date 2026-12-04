@@ -90,26 +90,6 @@ function validateTimeoutMs(value: number): void {
     }
 }
 
-function isDevOrTest(override?: boolean): boolean {
-    if (typeof override === 'boolean') return override
-    const meta: unknown = import.meta
-    if (isRecord(meta)) {
-        if (Reflect.get(meta, 'dev') === true) return true
-        const metaEnv: unknown = Reflect.get(meta, 'env')
-        if (isRecord(metaEnv) && Reflect.get(metaEnv, 'DEV') === true) return true
-    }
-    const proc: unknown = Reflect.get(globalThis, 'process')
-    if (isRecord(proc)) {
-        const procEnv: unknown = Reflect.get(proc, 'env')
-        if (isRecord(procEnv)) {
-            if (Reflect.get(procEnv, 'VITEST')) return true
-            const nodeEnv: unknown = Reflect.get(procEnv, 'NODE_ENV')
-            if (nodeEnv === 'test' || nodeEnv === 'development') return true
-        }
-    }
-    return false
-}
-
 type ExecutionPlan =
     | { readonly mode: 'emulator'; readonly emulator?: IgdbEmulator | undefined }
     | {
@@ -128,8 +108,10 @@ function shouldUseEmulator(options: ViteHubIgdbOptions, config: ResolvedIgdbConf
     if (options.emulator === true || isRecord(options.emulator)) return true
     // Only present when declared with igdbEnv({ emulator: true }) or supplied through the env option.
     if (config.emulatorFlag !== undefined) return config.emulatorFlag
+    // The library never guesses the environment; falling back is an explicit choice of the caller.
+    if (options.emulator !== 'fallback') return false
     const hasLiveCredentials = Boolean(config.clientId && (config.clientSecret || config.accessToken))
-    return !hasLiveCredentials && isDevOrTest(options.dev)
+    return !hasLiveCredentials
 }
 
 function getTestingEmulator(): IgdbEmulator | undefined {
@@ -196,11 +178,19 @@ function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
     }
     if (
         options.emulator !== undefined &&
-        options.emulator !== 'auto' &&
+        options.emulator !== 'fallback' &&
         typeof options.emulator !== 'boolean' &&
         !isRecord(options.emulator)
     ) {
-        throw new TypeError('emulator must be "auto", a boolean, an IgdbEmulator, or IgdbEmulatorOptions.')
+        throw new TypeError(
+            'emulator must be a boolean, "fallback", an IgdbEmulator, or IgdbEmulatorOptions (omit it for the default; "auto" was removed).',
+        )
+    }
+    // Removed option: fail loudly instead of silently ignoring it.
+    if (Reflect.get(options, 'dev') !== undefined) {
+        throw new TypeError(
+            'useIgdb({ dev }) was removed. Pass emulator: "fallback" where missing credentials should use the emulator.',
+        )
     }
 }
 
@@ -410,7 +400,7 @@ export interface ViteHubIgdbClient {
 /**
  * Create a ViteHub-native IGDB client.
  * Synchronous and stateless across requests (`workerd`-safe): resolves `useServerEnv()`,
- * `SecretEnv.unseal()`, `vite-hub/kv` token caching, and dev/test emulator fallback at execution time.
+ * `SecretEnv.unseal()`, `vite-hub/kv` token caching, and emulator selection at execution time.
  */
 export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
     validateUseIgdbOptions(options)

@@ -197,6 +197,14 @@ void hubQuery.cache(false)
 // @ts-expect-error cache() requires maxAge.
 hubQuery.cache({ staleIfError: 60 })
 
+useIgdb({ emulator: 'fallback' })
+
+// @ts-expect-error The dev option was removed in favor of emulator: 'fallback'.
+useIgdb({ dev: true })
+
+// @ts-expect-error emulator: 'auto' was removed; omit emulator for the default.
+useIgdb({ emulator: 'auto' })
+
 const hubMode: IgdbMode = hubClient.mode()
 void hubMode
 export type HubModeType = Expect<Equal<ReturnType<ViteHubIgdbClient['mode']>, 'live' | 'emulator' | 'unconfigured'>>

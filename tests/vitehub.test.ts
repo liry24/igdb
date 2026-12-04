@@ -439,15 +439,20 @@ describe('useIgdb()', () => {
         expect(rows2?.[0]?.name).toBe('Bearer tok-for-cid-2-secret-2')
     })
 
-    it('falls back to emulator in dev/test when useServerEnv() is unavailable and returns IGDB_CONFIG_MISSING in prod', async () => {
-        // Default mockServerEnvState throws ENV_NOT_GENERATED -> dev falls back cleanly to emulator
-        const clientInDev = useIgdb({ dev: true })
-        const [devErr, devGames] = await clientInDev.query('games').fields('id', 'slug', 'name').search('sf6').limit(1)
-        expect(devErr).toBeUndefined()
-        expect(devGames?.[0]).toMatchObject({ id: 191692, slug: 'street-fighter-6' })
+    it('falls back to the emulator only with emulator: "fallback" and otherwise returns IGDB_CONFIG_MISSING', async () => {
+        // Default mockServerEnvState throws ENV_NOT_GENERATED -> 'fallback' answers from the emulator
+        const fallbackClient = useIgdb({ emulator: 'fallback' })
+        const [fallbackErr, fallbackGames] = await fallbackClient
+            .query('games')
+            .fields('id', 'slug', 'name')
+            .search('sf6')
+            .limit(1)
+        expect(fallbackErr).toBeUndefined()
+        expect(fallbackGames?.[0]).toMatchObject({ id: 191692, slug: 'street-fighter-6' })
 
-        const clientInProd = useIgdb({ dev: false, env: {} })
-        const [prodErr, prodGames] = await clientInProd.query('games').fields('name').limit(1)
+        // The default never guesses the environment, even under a test runner.
+        const defaultClient = useIgdb()
+        const [prodErr, prodGames] = await defaultClient.query('games').fields('name').limit(1)
         expect(prodGames).toBeUndefined()
         expect(igdbErrors.IGDB_CONFIG_MISSING.is(prodErr)).toBe(true)
         expect(prodErr?.status).toBe(503)
@@ -462,7 +467,7 @@ describe('useIgdb()', () => {
     })
 
     it('respects explicit emulator overrides and env emulator toggle', async () => {
-        const [noEmuErr] = await useIgdb({ dev: true, emulator: false, env: {} }).query('games').limit(1)
+        const [noEmuErr] = await useIgdb({ emulator: false, env: {} }).query('games').limit(1)
         expect(igdbErrors.IGDB_CONFIG_MISSING.is(noEmuErr)).toBe(true)
 
         const fetchMock = vi.fn<typeof globalThis.fetch>()
@@ -602,6 +607,10 @@ describe('useIgdb()', () => {
         expect(() => useIgdb({ accessToken: 'a', clientSecret: 'b' })).toThrow(TypeError)
         expect(() => useIgdb({ accessToken: 'a', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
         expect(() => useIgdb({ kv: 'cache', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
+        // @ts-expect-error The dev option was removed in favor of emulator: 'fallback'.
+        expect(() => useIgdb({ dev: true })).toThrow(/emulator: "fallback"/u)
+        // @ts-expect-error emulator: 'auto' was removed; omit emulator for the default.
+        expect(() => useIgdb({ emulator: 'auto' })).toThrow(TypeError)
 
         const igdb = useIgdb({ emulator: true })
         // @ts-expect-error Testing runtime guard for invalid endpoint
@@ -622,19 +631,24 @@ describe('useIgdb()', () => {
         const cases: { readonly name: string; readonly options: ViteHubIgdbOptions; readonly mode: IgdbMode }[] = [
             { name: 'access token', options: { clientId: 'cid', accessToken: 'tok' }, mode: 'live' },
             { name: 'client secret', options: { clientId: 'cid', clientSecret: secretValue, kv: false }, mode: 'live' },
-            { name: 'dev without credentials', options: { dev: true, env: {} }, mode: 'emulator' },
-            { name: 'prod without credentials', options: { dev: false, env: {} }, mode: 'unconfigured' },
+            { name: 'default without credentials', options: { env: {} }, mode: 'unconfigured' },
+            { name: 'fallback without credentials', options: { emulator: 'fallback', env: {} }, mode: 'emulator' },
             {
-                name: 'prod with whitespace-only and multi-line values',
-                options: { dev: false, env: { clientId: '  ', clientSecret: 'secret\nvalue' } },
+                name: 'fallback with credentials',
+                options: { emulator: 'fallback', clientId: 'cid', accessToken: 'tok' },
+                mode: 'live',
+            },
+            {
+                name: 'default with whitespace-only and multi-line values',
+                options: { env: { clientId: '  ', clientSecret: 'secret\nvalue' } },
                 mode: 'unconfigured',
             },
             {
-                name: 'dev with whitespace-only and multi-line values',
-                options: { dev: true, env: { clientId: '  ', clientSecret: 'secret\nvalue' } },
+                name: 'fallback with whitespace-only and multi-line values',
+                options: { emulator: 'fallback', env: { clientId: '  ', clientSecret: 'secret\nvalue' } },
                 mode: 'emulator',
             },
-            { name: 'client ID without a credential', options: { dev: false, clientId: 'cid' }, mode: 'unconfigured' },
+            { name: 'client ID without a credential', options: { clientId: 'cid' }, mode: 'unconfigured' },
             {
                 name: 'emulator: true',
                 options: { clientId: 'cid', accessToken: 'tok', emulator: true },
@@ -642,15 +656,14 @@ describe('useIgdb()', () => {
             },
             { name: 'emulator instance', options: { emulator: createIgdbEmulator() }, mode: 'emulator' },
             { name: 'emulator options', options: { emulator: { mode: 'merge' } }, mode: 'emulator' },
-            { name: 'emulator: false in dev', options: { dev: true, env: {}, emulator: false }, mode: 'unconfigured' },
             {
                 name: 'env emulator flag',
                 options: { env: { clientId: 'cid', accessToken: 'tok', emulator: true } },
                 mode: 'emulator',
             },
             {
-                name: 'env emulator flag off in dev',
-                options: { dev: true, env: { emulator: false } },
+                name: 'env emulator flag off overrides fallback',
+                options: { emulator: 'fallback', env: { emulator: false } },
                 mode: 'unconfigured',
             },
         ]
@@ -674,7 +687,7 @@ describe('useIgdb()', () => {
     it('resolves mode() from useServerEnv() on every call', () => {
         let group: Record<string, unknown> = {}
         mockServerEnvState.resolver = () => ({ igdb: group })
-        const igdb = useIgdb({ dev: false })
+        const igdb = useIgdb()
 
         expect(igdb.mode()).toBe('unconfigured')
         group = { clientId: 'cid', clientSecret: new SecretEnv(secretValue) }
@@ -799,7 +812,7 @@ describe('ViteHubIgdbQuery.cache()', () => {
         expect(emulatorError).toBeUndefined()
         expect(emulatorRows?.[0]?.slug).toBe('street-fighter-6')
 
-        const [missingError] = await useIgdb({ dev: false, env: {} })
+        const [missingError] = await useIgdb({ env: {} })
             .query('games')
             .limit(1)
             .cache({ maxAge: 60, name: 'test-bypass' })

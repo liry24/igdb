@@ -186,6 +186,10 @@ async function verify(): Promise<void> {
         assert(!runtimeText.includes(fixtureToken), `Main bundle must not include emulator fixture "${fixtureToken}"`)
     }
     assert(!runtimeText.includes('vite-hub/'), 'Main bundle must not reference vite-hub')
+    assert(
+        !/NODE_ENV|VITEST/u.test(vitehubText),
+        'ViteHub bundle must not guess the runtime environment; emulator use is chosen explicitly',
+    )
     // vite-hub/cache needs Nitro, so it may only be loaded on demand by query.cache().
     assert(
         !/from\s*['"`]vite-hub\/cache['"`]/u.test(vitehubText) &&
@@ -583,26 +587,25 @@ async function verify(): Promise<void> {
     assert.equal(vitehubApi.igdbEnv({ emulator: true }).emulator?.kind, 'env-variable')
 
     currentServerEnv = {}
-    assert.equal(vitehubApi.useIgdb({ dev: true }).mode(), 'emulator')
-    assert.equal(vitehubApi.useIgdb({ dev: false }).mode(), 'unconfigured')
-    const [devErr, devRows] = await vitehubApi
-        .useIgdb({ dev: true })
+    assert.equal(vitehubApi.useIgdb({ emulator: 'fallback' }).mode(), 'emulator')
+    assert.equal(vitehubApi.useIgdb().mode(), 'unconfigured')
+    const [fallbackErr, fallbackRows] = await vitehubApi
+        .useIgdb({ emulator: 'fallback' })
         .query('games')
         .fields('slug')
         .search('sf6')
         .limit(1)
-    assert.equal(devErr, undefined)
-    assert.equal(devRows?.[0]?.slug, 'street-fighter-6')
-    const [devCacheErr] = await vitehubApi.useIgdb({ dev: true }).query('games').limit(1).cache({ maxAge: 60 })
-    assert.equal(devCacheErr, undefined)
+    assert.equal(fallbackErr, undefined)
+    assert.equal(fallbackRows?.[0]?.slug, 'street-fighter-6')
+    const [fallbackCacheErr] = await vitehubApi
+        .useIgdb({ emulator: 'fallback' })
+        .query('games')
+        .limit(1)
+        .cache({ maxAge: 60 })
+    assert.equal(fallbackCacheErr, undefined)
     assert.equal(cacheKeys.length, 2, 'Emulator executions must bypass query.cache()')
 
-    const [prodErr, prodRows] = await vitehubApi
-        .useIgdb({ dev: false })
-        .query('games')
-        .fields('slug')
-        .search('sf6')
-        .limit(1)
+    const [prodErr, prodRows] = await vitehubApi.useIgdb().query('games').fields('slug').search('sf6').limit(1)
     assert.equal(prodRows, undefined)
     assert(vitehubApi.igdbErrors.IGDB_CONFIG_MISSING.is(prodErr))
     assert.equal(prodErr.status, 503)
