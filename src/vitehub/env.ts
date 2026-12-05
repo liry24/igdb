@@ -89,9 +89,11 @@ function readEnvGroup(options: ViteHubIgdbOptions): {
     let serverEnv: unknown
     try {
         serverEnv = useServerEnv()
-    } catch {
-        // Server env may not be initialized in standalone unit tests or dev emulator-only usage.
-        return { group: undefined, envKey }
+    } catch (error) {
+        // Only ENV_NOT_GENERATED (no vitehub() Env registry, e.g. standalone unit tests) counts as unconfigured.
+        // Any other Server Env error, such as ENV_REQUIRED_MISSING from another group, is thrown as ViteHub intends.
+        if (isRecord(error) && Reflect.get(error, 'code') === 'ENV_NOT_GENERATED') return { group: undefined, envKey }
+        throw error
     }
     if (!isRecord(serverEnv)) return { group: undefined, envKey }
     const group: unknown = Reflect.get(serverEnv, envKey)

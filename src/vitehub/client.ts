@@ -335,7 +335,8 @@ export interface ViteHubIgdbClient {
      * - `'unconfigured'`: queries return `IGDB_CONFIG_MISSING`
      *
      * Synchronous and free of network I/O. It reads `useServerEnv()`, so call it where a query would run
-     * (for example inside a request handler). Throws `TypeError` for the same misconfigurations as execution.
+     * (for example inside a request handler). Throws `TypeError` for the same misconfigurations as execution,
+     * and rethrows Server Env errors from `useServerEnv()` (for example `ENV_REQUIRED_MISSING`) unchanged.
      */
     mode(): IgdbMode
 }
