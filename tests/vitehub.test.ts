@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 
-import { SecretEnv } from 'vite-hub/env'
+import { SecretEnv, useServerEnv } from 'vite-hub/env'
 import { toResponse } from 'vite-hub/runtime'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { createIgdbEmulator } from '../src/emulator.js'
 import { createIgdbClient, createMemoryTokenCache, eq, IgdbError } from '../src/index.js'
+import { resetIgdbEmulator, setIgdbEmulator } from '../src/testing.js'
 import {
     createKvTokenCache,
     igdbEnv,
@@ -19,9 +20,8 @@ import {
 
 const { mockServerEnvState, mockDefaultKvState } = vi.hoisted(() => ({
     mockServerEnvState: {
-        resolver: (): Record<string, unknown> => {
-            throw new Error('ENV_NOT_GENERATED')
-        },
+        // undefined -> the real useServerEnv(), which throws ENV_NOT_GENERATED without the vitehub() plugin.
+        resolver: undefined as (() => Record<string, unknown>) | undefined,
     },
     mockDefaultKvState: {
         handle: undefined as
@@ -39,7 +39,7 @@ vi.mock('vite-hub/env', async (importOriginal) => {
     const actual = await importOriginal<typeof import('vite-hub/env')>()
     return {
         ...actual,
-        useServerEnv: () => mockServerEnvState.resolver(),
+        useServerEnv: () => (mockServerEnvState.resolver ?? actual.useServerEnv)(),
     }
 })
 
@@ -176,9 +176,8 @@ function createMockKv(
 afterEach(() => {
     vi.useRealTimers()
     vi.unstubAllGlobals()
-    mockServerEnvState.resolver = () => {
-        throw new Error('ENV_NOT_GENERATED')
-    }
+    mockServerEnvState.resolver = undefined
+    resetIgdbEmulator()
     mockDefaultKvState.handle = undefined
     mockCacheState.reset()
 })
@@ -457,7 +456,7 @@ describe('useIgdb()', () => {
     })
 
     it('falls back to the emulator only with emulator: "fallback" and otherwise returns IGDB_CONFIG_MISSING', async () => {
-        // Default mockServerEnvState throws ENV_NOT_GENERATED -> 'fallback' answers from the emulator
+        // The real useServerEnv() throws ENV_NOT_GENERATED here -> 'fallback' answers from the emulator
         const fallbackClient = useIgdb({ emulator: 'fallback' })
         const [fallbackErr, fallbackGames] = await fallbackClient
             .query('games')
@@ -795,6 +794,116 @@ describe('useIgdb()', () => {
         expect(igdb.mode()).toBe('live')
         expect(await igdb.query('games').limit(1)).toEqual([undefined, [{ id: 10 }]])
         expect(envSpy).not.toHaveBeenCalled()
+    })
+})
+
+function captureThrown(fn: () => unknown): unknown {
+    try {
+        fn()
+    } catch (error) {
+        return error
+    }
+    throw new Error('Expected the function to throw.')
+}
+
+function requiredMissingError(): Error {
+    // Shape of ViteHub's error when another Server Env group lacks a required value.
+    return Object.assign(
+        new Error('[vitehub] Required Env value stripe.secretKey is missing. Set STRIPE_SECRET_KEY.'),
+        {
+            code: 'ENV_REQUIRED_MISSING',
+        },
+    )
+}
+
+describe('useIgdb() Server Env errors', () => {
+    it('treats the real ENV_NOT_GENERATED diagnostic as an unconfigured Server Env', async () => {
+        expect(captureThrown(() => useServerEnv())).toMatchObject({ code: 'ENV_NOT_GENERATED' })
+
+        const igdb = useIgdb()
+        expect(igdb.mode()).toBe('unconfigured')
+        const [missingError, missingRows] = await igdb.query('games').limit(1)
+        expect(missingRows).toBeUndefined()
+        expect(igdbErrors.IGDB_CONFIG_MISSING.is(missingError)).toBe(true)
+        expect(missingError?.data).toEqual({ envKey: 'igdb' })
+
+        const fallback = useIgdb({ emulator: 'fallback' })
+        expect(fallback.mode()).toBe('emulator')
+        const [fallbackError, fallbackRows] = await fallback.query('games').fields('slug').search('sf6').limit(1)
+        expect(fallbackError).toBeUndefined()
+        expect(fallbackRows?.[0]?.slug).toBe('street-fighter-6')
+    })
+
+    it('rethrows ENV_REQUIRED_MISSING from execution and mode() instead of reporting IGDB_CONFIG_MISSING', async () => {
+        const envError = requiredMissingError()
+        mockServerEnvState.resolver = () => {
+            throw envError
+        }
+        const fetchMock = vi.fn<typeof globalThis.fetch>()
+        const igdb = useIgdb({ fetch: fetchMock })
+
+        expect(captureThrown(() => igdb.mode())).toBe(envError)
+        await expect(igdb.query('games').limit(1).execute()).rejects.toBe(envError)
+        await expect(igdb.query('games').limit(1)).rejects.toBe(envError)
+        await expect(igdb.query('games').limit(1).cache({ maxAge: 60, name: 'test-env-error' })).rejects.toBe(envError)
+        expect(mockCacheState.definitions).toHaveLength(0)
+        expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    it('does not switch emulator: "fallback" to the emulator on ENV_REQUIRED_MISSING', async () => {
+        const envError = requiredMissingError()
+        mockServerEnvState.resolver = () => {
+            throw envError
+        }
+        const fallback = useIgdb({ emulator: 'fallback' })
+
+        expect(captureThrown(() => fallback.mode())).toBe(envError)
+        await expect(fallback.query('games').fields('slug').search('sf6').limit(1).execute()).rejects.toBe(envError)
+    })
+
+    it('rethrows Server Env errors without an ENV_NOT_GENERATED code, even when the message mentions it', async () => {
+        const providerError = new Error('vault provider is unavailable')
+        const lookalike = new Error('ENV_NOT_GENERATED')
+        for (const thrown of [providerError, lookalike]) {
+            mockServerEnvState.resolver = () => {
+                throw thrown
+            }
+            expect(captureThrown(() => useIgdb().mode())).toBe(thrown)
+            await expect(useIgdb({ emulator: 'fallback' }).query('games').limit(1)).rejects.toBe(thrown)
+        }
+    })
+
+    it('leaves paths that do not read useServerEnv() unaffected', async () => {
+        const envSpy = vi.fn<() => Record<string, unknown>>(() => {
+            throw requiredMissingError()
+        })
+        mockServerEnvState.resolver = envSpy
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 12 }]))
+
+        // Explicit credentials with emulator: false skip Server Env entirely.
+        const explicit = useIgdb({ clientId: 'cid', accessToken: 'tok', emulator: false, fetch: fetchMock })
+        expect(explicit.mode()).toBe('live')
+        expect(await explicit.query('games').limit(1)).toEqual([undefined, [{ id: 12 }]])
+
+        // The env option as a selector function or an object replaces useServerEnv().
+        const selected = useIgdb({ env: () => ({ clientId: 'cid', accessToken: 'tok' }), fetch: fetchMock })
+        expect(selected.mode()).toBe('live')
+        expect(await selected.query('games').limit(1)).toEqual([undefined, [{ id: 12 }]])
+        const [objectError] = await useIgdb({ env: {} }).query('games').limit(1)
+        expect(igdbErrors.IGDB_CONFIG_MISSING.is(objectError)).toBe(true)
+        expect(useIgdb({ env: {}, emulator: 'fallback' }).mode()).toBe('emulator')
+
+        // An emulator installed by @liry24/igdb/testing still wins over the default Server Env lookup.
+        setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 3, name: 'Injected' }] } })
+        const injected = useIgdb({ fetch: fetchMock })
+        expect(injected.mode()).toBe('emulator')
+        expect(await injected.query('games').fields('name').limit(1)).toEqual([
+            undefined,
+            [{ id: 3, name: 'Injected' }],
+        ])
+
+        expect(envSpy).not.toHaveBeenCalled()
+        expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 })
 

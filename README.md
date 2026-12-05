@@ -83,7 +83,7 @@ export default defineEventHandler(async (event) => {
 })
 ```
 
-When credentials are missing, `useIgdb()` returns `IGDB_CONFIG_MISSING`. Pass `emulator: 'fallback'` from your app's own flag to fall back to the emulator, or opt into `IGDB_USE_EMULATOR` via `igdbEnv({ emulator: true })`:
+When credentials are missing, `useIgdb()` returns `IGDB_CONFIG_MISSING`; other Server Env errors (such as `ENV_REQUIRED_MISSING`) are thrown as-is. Pass `emulator: 'fallback'` from your app's own flag to fall back to the emulator, or opt into `IGDB_USE_EMULATOR` via `igdbEnv({ emulator: true })`:
 
 ```ts
 const igdb = useIgdb({ emulator: import.meta.dev ? 'fallback' : undefined })
