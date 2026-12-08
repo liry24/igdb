@@ -33,6 +33,14 @@ const excludePathPattern: RegExp = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/
 const searchableEndpoints = ['characters', 'collections', 'games', 'platforms', 'search', 'themes'] as const
 type SearchableEndpoint = (typeof searchableEndpoints)[number]
 
+/** Options for `query.paginate()` automatic page iteration. */
+export interface PaginateOptions extends RequestOptions {
+    /** Number of records to fetch per page, from 1 to 500. Defaults to the query's `.limit()` or `500`. */
+    readonly pageSize?: number | undefined
+    /** Maximum number of pages to fetch before stopping. */
+    readonly maxPages?: number | undefined
+}
+
 /** A reusable, immutable query. Await it or call execute() to fetch a fresh page. */
 export class IgdbQuery<
     E extends Endpoint,
@@ -226,6 +234,50 @@ export class IgdbQuery<
         }
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- IGDB owns the selected entity shapes; only the response envelope is checked here.
         return result as QueryResult<E, Selection, Excluded>[]
+    }
+
+    /**
+     * Iterate through pages sequentially as an `AsyncGenerator`, automatically advancing `offset`.
+     * Stops when IGDB returns fewer records than `pageSize`, an empty page, or `maxPages` is reached.
+     *
+     * @param options - Optional `pageSize` (1–500), `maxPages`, `signal`, and timeout settings.
+     * @returns An `AsyncGenerator` yielding each non-empty page of records.
+     * @throws {RangeError} When `pageSize` is outside 1–500 or `maxPages` is not a positive safe integer.
+     * @throws {IgdbError} When any page request fails.
+     * @example
+     * ```ts
+     * for await (const page of igdb.query('games').fields('id', 'name').paginate({ pageSize: 500, maxPages: 5 })) {
+     *   console.log(page.length)
+     * }
+     * ```
+     * @see https://api-docs.igdb.com/#pagination
+     */
+    async *paginate(options?: PaginateOptions): AsyncGenerator<QueryResult<E, Selection, Excluded>[], void, undefined> {
+        const pageSize = options?.pageSize ?? this.#state.limit ?? 500
+        if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500) {
+            throw new RangeError('pageSize must be an integer from 1 to 500.')
+        }
+        const maxPages = options?.maxPages
+        if (maxPages !== undefined && (!Number.isSafeInteger(maxPages) || maxPages < 1)) {
+            throw new RangeError('maxPages must be a positive safe integer.')
+        }
+        const requestOptions: RequestOptions | undefined =
+            options === undefined
+                ? undefined
+                : {
+                      ...(options.signal === undefined ? {} : { signal: options.signal }),
+                      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+                  }
+        let offset = this.#state.offset ?? 0
+        const pageLimit = maxPages ?? Number.POSITIVE_INFINITY
+        for (let pageIndex = 0; pageIndex < pageLimit; pageIndex += 1) {
+            // oxlint-disable-next-line no-await-in-loop -- Pagination fetches pages sequentially until exhausted.
+            const page = await this.limit(pageSize).offset(offset).execute(requestOptions)
+            if (page.length === 0) break
+            yield page
+            if (page.length < pageSize) break
+            offset += pageSize
+        }
     }
 
     /** Execute for await and Promise-compatible consumption. Each call fetches again. */

@@ -30,7 +30,7 @@ export {
     type Predicate,
     type StringMatchOptions,
 } from './expressions.js'
-export type { IgdbQuery } from './query.js'
+export type { IgdbQuery, PaginateOptions } from './query.js'
 export type * from './schema.js'
 export {
     createMemoryTokenCache,

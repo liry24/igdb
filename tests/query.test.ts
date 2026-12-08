@@ -316,4 +316,42 @@ describe('fluent queries', () => {
             phase: 'request',
         })
     })
+
+    it('iterates across multiple pages with paginate() and respects maxPages and initial offset', async () => {
+        const seenBodies: string[] = []
+        const all = [{ id: 1 }, { id: 2 }, { id: 3 }, { id: 4 }, { id: 5 }]
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            fetch: async (_input, init) => {
+                const body = typeof init?.body === 'string' ? init.body : ''
+                seenBodies.push(body)
+                const limitMatch = /limit (\d+);/.exec(body)
+                const offsetMatch = /offset (\d+);/.exec(body)
+                const limit = Number(limitMatch?.[1] ?? 10)
+                const offset = Number(offsetMatch?.[1] ?? 0)
+                return new Response(JSON.stringify(all.slice(offset, offset + limit)), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            },
+        })
+
+        const pages: { id: number }[][] = []
+        for await (const page of igdb.query('games').fields('id').paginate({ pageSize: 2 })) {
+            pages.push(page)
+        }
+        expect(pages).toEqual([[{ id: 1 }, { id: 2 }], [{ id: 3 }, { id: 4 }], [{ id: 5 }]])
+        expect(seenBodies).toEqual([
+            'fields id; limit 2; offset 0;',
+            'fields id; limit 2; offset 2;',
+            'fields id; limit 2; offset 4;',
+        ])
+
+        const capped: { id: number }[][] = []
+        for await (const page of igdb.query('games').fields('id').offset(1).paginate({ pageSize: 2, maxPages: 1 })) {
+            capped.push(page)
+        }
+        expect(capped).toEqual([[{ id: 2 }, { id: 3 }]])
+    })
 })
