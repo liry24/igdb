@@ -1,4 +1,4 @@
-export { useIgdb, ViteHubIgdbQuery, type ViteHubIgdbClient } from './vitehub/client.js'
+export { useIgdb, ViteHubIgdbMultiQuery, ViteHubIgdbQuery, type ViteHubIgdbClient } from './vitehub/client.js'
 export { igdbEnv } from './vitehub/env.js'
 export { igdbErrors, type IgdbErrorCatalog, type IgdbErrorHandle } from './vitehub/errors.js'
 export { createKvTokenCache } from './vitehub/kv-cache.js'

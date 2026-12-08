@@ -231,3 +231,15 @@ client.query('games').where((g) => arrayNotOverlaps(g.themes, [42]))
 client.query('games').where((g) => startsWith(g.rating, '80'))
 // @ts-expect-error arrayEquals rejects scalar fields
 client.query('games').where((g) => arrayEquals(g.id, [1]))
+
+const mq = client.multiquery((q) => ({
+    total: q('games')
+        .where((g) => gte(g.rating, 80))
+        .count(),
+    items: q('games').fields('id', 'name').limit(10),
+    reused: q.from(names),
+}))
+type MqResult = Awaited<typeof mq>
+expectTypeOf<MqResult['total']>().toEqualTypeOf<number>()
+expectTypeOf<MqResult['items']>().toEqualTypeOf<{ id: number; name?: string }[]>()
+expectTypeOf<MqResult['reused']>().toEqualTypeOf<{ id: number; name?: string }[]>()
