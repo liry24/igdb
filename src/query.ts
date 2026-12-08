@@ -28,6 +28,10 @@ export interface PaginateOptions extends RequestOptions {
     readonly maxPages?: number | undefined
 }
 
+const DEFAULT_QUERY_STATE: QueryState = /* @__PURE__ */ Object.freeze({ fields: /* @__PURE__ */ Object.freeze(['id']) })
+
+let readQuerySnapshot: (query: object) => { readonly endpoint: Endpoint; readonly state: QueryState } | undefined
+
 /** A reusable, immutable query. Await it or call execute() to fetch a fresh page. */
 export class IgdbQuery<
     E extends Endpoint,
@@ -37,13 +41,19 @@ export class IgdbQuery<
     readonly #endpoint: E
     readonly #transport: Transport
     readonly #state: QueryState
+    #built: string | undefined
+    #builtCount: string | undefined
+
+    static {
+        readQuerySnapshot = (query: object) =>
+            #endpoint in query ? { endpoint: query.#endpoint, state: query.#state } : undefined
+    }
 
     /** @internal Construct queries with createIgdbClient().query(). */
     constructor(endpoint: E, transport: Transport, state: QueryState) {
         this.#endpoint = endpoint
         this.#transport = transport
         this.#state = state
-        querySnapshots.set(this, { endpoint, state })
     }
 
     /**
@@ -192,7 +202,8 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#apicalypse-1
      */
     build(): string {
-        return serializeQueryState(this.#state)
+        this.#built ??= serializeQueryState(this.#state)
+        return this.#built
     }
 
     /**
@@ -208,7 +219,8 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#examples
      */
     buildCount(): string {
-        return serializeCountState(this.#state)
+        this.#builtCount ??= serializeCountState(this.#state)
+        return this.#builtCount
     }
 
     /**
@@ -329,12 +341,9 @@ export class IgdbQuery<
     }
 }
 
-const querySnapshots: WeakMap<object, { readonly endpoint: Endpoint; readonly state: QueryState }> =
-    /* @__PURE__ */ new WeakMap()
-
 /** @internal Read the endpoint and immutable state of an `IgdbQuery` for `q.from()`. */
 export function getQuerySnapshot(query: object): { readonly endpoint: Endpoint; readonly state: QueryState } {
-    const snapshot = typeof query === 'object' && query !== null ? querySnapshots.get(query) : undefined
+    const snapshot = typeof query === 'object' && query !== null ? readQuerySnapshot?.(query) : undefined
     if (!snapshot) {
         throw new TypeError('Expected an IgdbQuery created by createIgdbClient().query().')
     }
@@ -343,5 +352,5 @@ export function getQuerySnapshot(query: object): { readonly endpoint: Endpoint; 
 
 /** @internal */
 export function createQuery<E extends Endpoint>(endpoint: E, transport: Transport): IgdbQuery<E> {
-    return new IgdbQuery<E>(endpoint, transport, { fields: ['id'] })
+    return new IgdbQuery<E>(endpoint, transport, DEFAULT_QUERY_STATE)
 }

@@ -1,5 +1,4 @@
 import { createDumpsClient, type IgdbDumpsClient } from './dumps.js'
-import { endpoints } from './endpoints.js'
 import {
     createMultiQuery,
     getMultiQueryEntries,
@@ -9,6 +8,7 @@ import {
     type MultiQueryEntry,
     type MultiQueryResult,
 } from './multiquery.js'
+import { isKnownEndpoint } from './query-state.js'
 import { createQuery, type IgdbQuery } from './query.js'
 import type { Endpoint } from './schema.js'
 import { createTransport, type IgdbClientOptions } from './transport.js'
@@ -64,7 +64,7 @@ export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
         webhooks,
         dumps,
         query<E extends Endpoint>(endpoint: E): IgdbQuery<E> {
-            if (typeof endpoint !== 'string' || !endpoints.includes(endpoint)) {
+            if (!isKnownEndpoint(endpoint)) {
                 throw new TypeError('Unknown IGDB endpoint.')
             }
             return createQuery(endpoint, transport)
