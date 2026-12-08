@@ -48,7 +48,7 @@ describe('IGDB emulator', () => {
         })
         vi.stubGlobal('fetch', fetchSpy)
 
-        const igdb = createIgdbClient({ emulator: createIgdbEmulator(), timeoutMs: 5_000 })
+        const igdb = createIgdbClient({ emulator: createIgdbEmulator(), timeout: 5_000 })
         const sf6 = await igdb.query('games').fields('id', 'slug', 'name', 'cover.image_id').search('sf6').limit(10)
         expect(sf6).toHaveLength(1)
         expect(sf6[0]).toMatchObject({
@@ -289,7 +289,7 @@ describe('IGDB emulator', () => {
         expect(await emptyReplaced.query('games')).toEqual([])
     })
 
-    it('enforces delayMs, AbortSignal, timeoutMs, and onQuery error injection with IgdbError', async () => {
+    it('enforces delayMs, AbortSignal, timeout, and onQuery error injection with IgdbError', async () => {
         vi.useFakeTimers()
         const contexts: IgdbEmulatorQueryContext[] = []
         const delayed = createIgdbClient({
@@ -299,14 +299,14 @@ describe('IGDB emulator', () => {
                     contexts.push(ctx)
                 },
             }),
-            timeoutMs: 1_000,
+            timeout: 1_000,
         })
 
         // Timeout
         const timedOut = delayed
             .query('games')
             .limit(1)
-            .execute({ timeoutMs: 25 })
+            .execute({ timeout: 25 })
             .catch((cause: unknown) => cause)
         await vi.advanceTimersByTimeAsync(25)
         const timeoutErr = await timedOut
@@ -329,13 +329,13 @@ describe('IGDB emulator', () => {
         expect(vi.getTimerCount()).toBe(0)
 
         // Successful completion after delay
-        const okPromise = delayed.query('games').fields('slug').limit(1).execute({ timeoutMs: 500 })
+        const okPromise = delayed.query('games').fields('slug').limit(1).execute({ timeout: 500 })
         await vi.advanceTimersByTimeAsync(100)
         expect(await okPromise).toHaveLength(1)
         expect(contexts).toHaveLength(1)
         expect(contexts[0]?.endpoint).toBe('games')
         expect(contexts[0]?.query).toBe('fields slug; limit 1;')
-        expect(contexts[0]?.options).toEqual({ timeoutMs: 500 })
+        expect(contexts[0]?.options).toEqual({ timeout: 500 })
 
         // onQuery error injection
         const failing = createIgdbClient({

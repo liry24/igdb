@@ -470,7 +470,7 @@ async function verify(): Promise<void> {
     assert.equal(requestUrls.length, 1)
     assert.equal(rows[0]?.id, 1)
     assert.equal(rows[0]?.name, 'Package check')
-    const executed = await query.execute({ signal: new AbortController().signal, timeoutMs: 5_000 })
+    const executed = await query.execute({ signal: new AbortController().signal, timeout: 5_000 })
     assert.equal(requestUrls.length, 2)
     assert.equal(executed[0]?.id, 1)
     const expectedUrl = `https://api.igdb.com/v${version[1]}/games`
@@ -502,7 +502,7 @@ async function verify(): Promise<void> {
     assert.equal(authCalls, 1, 'Workers should reuse the token across client instances by default')
 
     // Smoke-test the packed emulator across dist/index.js and dist/emulator.js without fetch or credentials.
-    const emulated = api.createIgdbClient({ emulator: emulatorApi.createIgdbEmulator(), timeoutMs: 5_000 })
+    const emulated = api.createIgdbClient({ emulator: emulatorApi.createIgdbEmulator(), timeout: 5_000 })
     const sf6 = await emulated.query('games').fields('id', 'slug', 'name', 'cover.image_id').search('sf6').limit(1)
     assert.equal(sf6.length, 1)
     assert.equal(sf6[0]?.id, 191692)

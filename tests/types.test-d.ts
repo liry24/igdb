@@ -195,7 +195,7 @@ createIgdbClient({ clientId: 'id', clientSecret: 'secret', tokenCache, dedupeAut
 createIgdbClient({ clientId: 'id', accessToken: 'token', tokenCache })
 
 const emulator = createIgdbEmulator()
-createIgdbClient({ emulator, timeoutMs: 5_000 })
+createIgdbClient({ emulator, timeout: 5_000 })
 // @ts-expect-error emulator cannot be combined with clientId.
 createIgdbClient({ emulator, clientId: 'id' })
 // @ts-expect-error emulator cannot be combined with accessToken.

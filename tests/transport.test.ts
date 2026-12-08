@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { IgdbError } from '../src/errors.js'
+import { createIgdbClient } from '../src/index.js'
 import {
     createMemoryTokenCache,
     createTransport,
@@ -174,9 +175,9 @@ describe('request budgets', () => {
             clientId: 'client',
             clientSecret: secret,
             fetch,
-            timeoutMs: 1000,
+            timeout: 1000,
         })
-        const request = transport.request('games', 'fields id;', { timeoutMs: 100 })
+        const request = transport.request('games', 'fields id;', { timeout: 100 })
         const rejection = request.catch((cause: unknown) => cause)
         await vi.advanceTimersByTimeAsync(100)
         expect(await rejection).toMatchObject({ code: 'TIMEOUT', phase: 'auth' })
@@ -199,9 +200,9 @@ describe('request budgets', () => {
             clientId: 'client',
             clientSecret: secret,
             fetch,
-            timeoutMs: 50,
+            timeout: 50,
         })
-        const request = transport.request('games', 'first', { timeoutMs: 1000 })
+        const request = transport.request('games', 'first', { timeout: 1000 })
         const rejection = request.catch((cause: unknown) => cause)
         await vi.advanceTimersByTimeAsync(50)
         expect(await rejection).toMatchObject({ code: 'TIMEOUT', phase: 'auth' })
@@ -219,7 +220,7 @@ describe('request budgets', () => {
             clientId: 'client',
             accessToken: 'token',
             fetch,
-            timeoutMs: 20,
+            timeout: 20,
         })
         const rejection = transport.request('games', 'fields id;').catch((cause: unknown) => cause)
         await vi.advanceTimersByTimeAsync(20)
@@ -472,7 +473,7 @@ describe('automatic workerd token cache', () => {
             authStarted.resolve(init?.signal)
             return hangingAuth.promise
         })
-        const options = { clientId: 'client', clientSecret: secret, fetch, timeoutMs: 2_000 }
+        const options = { clientId: 'client', clientSecret: secret, fetch, timeout: 2_000 }
         const transport = createTransport(options)
         const controller = new AbortController()
         const first = Promise.allSettled([transport.request('games', 'first', { signal: controller.signal })])
@@ -799,5 +800,92 @@ describe('workerd-safe token cache and auth isolation', () => {
         expect(await slowReq).toEqual([{ id: 1 }])
         expect(authCalls).toBe(2)
         expect(deleteSpy).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe('ofetch-compatible transport options and rateLimit', () => {
+    it('routes requests through a validated custom baseURL', async () => {
+        let capturedUrl = ''
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            baseURL: 'https://proxy.example.com/v4/',
+            fetch: async (input) => {
+                capturedUrl = typeof input === 'string' ? input : ''
+                return new Response(JSON.stringify([{ id: 1 }]), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            },
+        })
+
+        expect(await igdb.query('games')).toEqual([{ id: 1 }])
+        expect(capturedUrl).toBe('https://proxy.example.com/v4/games')
+
+        expect(() => createIgdbClient({ clientId: 'id', accessToken: 'token', baseURL: 'ftp://example.com' })).toThrow(
+            TypeError,
+        )
+        expect(() =>
+            createIgdbClient({ clientId: 'id', accessToken: 'token', baseURL: 'https://example.com/v4?foo=1' }),
+        ).toThrow(TypeError)
+    })
+
+    it('retries configured HTTP status codes with retryDelay and honors Retry-After on 429', async () => {
+        let calls = 0
+        const attempts: number[] = []
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            retry: 2,
+            retryDelay: (ctx) => {
+                attempts.push(ctx.attempt)
+                return 5
+            },
+            fetch: async () => {
+                calls += 1
+                if (calls === 1) {
+                    return new Response('rate limited', { status: 429, headers: { 'retry-after': '0.01' } })
+                }
+                if (calls === 2) {
+                    return new Response('unavailable', { status: 503 })
+                }
+                return new Response(JSON.stringify([{ id: 9 }]), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            },
+        })
+
+        expect(await igdb.query('games')).toEqual([{ id: 9 }])
+        expect(calls).toBe(3)
+        expect(attempts).toEqual([1, 2])
+    })
+
+    it('enforces maxConcurrent when rateLimit is enabled', async () => {
+        let current = 0
+        let peak = 0
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            rateLimit: { maxPerSecond: 100, maxConcurrent: 2 },
+            fetch: async () => {
+                current += 1
+                peak = Math.max(peak, current)
+                await new Promise((resolve) => setTimeout(resolve, 15))
+                current -= 1
+                return new Response(JSON.stringify([{ id: 1 }]), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            },
+        })
+
+        await Promise.all([
+            igdb.query('games').execute(),
+            igdb.query('games').execute(),
+            igdb.query('games').execute(),
+            igdb.query('games').execute(),
+        ])
+        expect(peak).toBeLessThanOrEqual(2)
     })
 })

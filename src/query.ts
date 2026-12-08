@@ -266,7 +266,7 @@ export class IgdbQuery<
                 ? undefined
                 : {
                       ...(options.signal === undefined ? {} : { signal: options.signal }),
-                      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+                      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
                   }
         let offset = this.#state.offset ?? 0
         const pageLimit = maxPages ?? Number.POSITIVE_INFINITY

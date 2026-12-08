@@ -101,7 +101,7 @@ function createIgdbErrors(): IgdbErrorCatalog {
                     params.phase === 'auth'
                         ? 'Twitch authentication request timed out.'
                         : 'IGDB API request timed out.',
-                fix: 'Increase timeoutMs or cache frequent IGDB queries with query.cache({ maxAge }).',
+                fix: 'Increase timeout or cache frequent IGDB queries with query.cache({ maxAge }).',
                 data: (params: { readonly phase: IgdbErrorPhase }): IgdbErrorDataMap['IGDB_TIMEOUT'] => ({
                     phase: params.phase,
                 }),

@@ -20,7 +20,7 @@ const igdb = createIgdbClient({ clientId, clientSecret /* or accessToken */ })
 const games = await igdb.query('games').fields('id', 'name', 'slug', 'cover.image_id').search('Zelda').limit(10)
 ```
 
-Options include `timeoutMs` (default `10_000`), `fetch`, and `tokenCache` (`createMemoryTokenCache()` or a custom store). On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests. Never expose Twitch credentials in browser code.
+Options include `timeout` (default `10_000`), `fetch`, and `tokenCache` (`createMemoryTokenCache()` or a custom store). On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests. Never expose Twitch credentials in browser code.
 
 ### Emulator
 
@@ -137,7 +137,7 @@ const [game] = await igdb
     .fields('name', 'slug')
     .where((g) => eq(g.id, gameId))
     .limit(1)
-    .execute({ signal: controller.signal, timeoutMs: 5_000 })
+    .execute({ signal: controller.signal, timeout: 5_000 })
 ```
 
 Helpers: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `inArray`, `notInArray`, `isNull`, `isNotNull`, `arrayContains`, `arrayOverlaps`, `asc`, and `desc`. Failures throw `IgdbError` with `code`, `phase`, `status`, and `retryAfter`. See the [IGDB API documentation](https://api-docs.igdb.com/) for endpoints and fields.

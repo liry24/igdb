@@ -18,9 +18,32 @@ export interface IgdbTokenCache {
 
 const workerdCachesByFetch = /* @__PURE__ */ new WeakMap<typeof globalThis.fetch, IgdbTokenCache>()
 
+const DEFAULT_BASE_URL = 'https://api.igdb.com/v4'
+const DEFAULT_RETRY_STATUS_CODES: readonly number[] = [408, 409, 425, 429, 500, 502, 503, 504]
+
+/** Context passed to a functional `retryDelay` callback. */
+export interface IgdbRetryContext {
+    /** 1-based retry attempt number. */
+    readonly attempt: number
+    /** HTTP status code when the failure was an HTTP error. */
+    readonly status: number | undefined
+    /** `Retry-After` duration in seconds when provided by the upstream response. */
+    readonly retryAfter: number | undefined
+    /** The error that triggered the retry. */
+    readonly error: IgdbError
+}
+
+/** Rate-limiter configuration matching IGDB's API limits (4 req/s, 8 concurrent open requests). */
+export interface IgdbRateLimitOptions {
+    /** Maximum requests started per second. Default: `4`. */
+    readonly maxPerSecond?: number | undefined
+    /** Maximum concurrent in-flight requests. Default: `8`. */
+    readonly maxConcurrent?: number | undefined
+}
+
 export type IgdbClientOptions = {
-    /** Total time for one request, including authentication and the optional 401 retry. */
-    timeoutMs?: number
+    /** Total request timeout in milliseconds, including authentication and retries. Default: `10_000`. */
+    timeout?: number
 } & (
     | {
           clientId: string
@@ -28,6 +51,16 @@ export type IgdbClientOptions = {
           clientSecret?: never
           tokenCache?: never
           dedupeAuth?: never
+          /** Base URL for IGDB v4 requests (for example a CORS proxy). Default: `'https://api.igdb.com/v4'`. */
+          baseURL?: string
+          /** Maximum retry attempts for transient failures. Default: `false`. */
+          retry?: number | false
+          /** Delay between retries in milliseconds, or a function computing it. Default: `0`. */
+          retryDelay?: number | ((context: IgdbRetryContext) => number)
+          /** HTTP status codes eligible for retry. Default: `[408, 409, 425, 429, 500, 502, 503, 504]`. */
+          retryStatusCodes?: readonly number[]
+          /** Opt-in client-side rate limiter (`true` uses IGDB's 4 req/s & 8 concurrent limits). Default: `false`. */
+          rateLimit?: boolean | IgdbRateLimitOptions
           fetch?: typeof globalThis.fetch
           emulator?: never
       }
@@ -38,6 +71,16 @@ export type IgdbClientOptions = {
           tokenCache?: IgdbTokenCache
           /** Share in-flight authentication within this client. On Workers, opt in only for a request-scoped client. */
           dedupeAuth?: boolean
+          /** Base URL for IGDB v4 requests (for example a CORS proxy). Default: `'https://api.igdb.com/v4'`. */
+          baseURL?: string
+          /** Maximum retry attempts for transient failures. Default: `false`. */
+          retry?: number | false
+          /** Delay between retries in milliseconds, or a function computing it. Default: `0`. */
+          retryDelay?: number | ((context: IgdbRetryContext) => number)
+          /** HTTP status codes eligible for retry. Default: `[408, 409, 425, 429, 500, 502, 503, 504]`. */
+          retryStatusCodes?: readonly number[]
+          /** Opt-in client-side rate limiter (`true` uses IGDB's 4 req/s & 8 concurrent limits). Default: `false`. */
+          rateLimit?: boolean | IgdbRateLimitOptions
           fetch?: typeof globalThis.fetch
           emulator?: never
       }
@@ -52,13 +95,26 @@ export type IgdbClientOptions = {
           accessToken?: never
           tokenCache?: never
           dedupeAuth?: never
+          baseURL?: never
+          retry?: never
+          retryDelay?: never
+          retryStatusCodes?: never
+          rateLimit?: never
           fetch?: never
       }
 )
 
 export interface RequestOptions {
+    /** AbortSignal to cancel the request. */
     signal?: AbortSignal
-    timeoutMs?: number
+    /** Per-request timeout in milliseconds. */
+    timeout?: number
+    /** Per-request retry count override. */
+    retry?: number | false
+    /** Per-request retry delay override in milliseconds. */
+    retryDelay?: number | ((context: IgdbRetryContext) => number)
+    /** Per-request retry status code list override. */
+    retryStatusCodes?: readonly number[]
 }
 
 /** @internal */
@@ -118,10 +174,151 @@ function isPromiseLike<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
 }
 
 function validateTimeout(value: number): number {
-    if (!Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
-        throw new TypeError('timeoutMs must be a positive number no greater than 2147483647.')
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
+        throw new TypeError('timeout must be a positive number no greater than 2147483647.')
     }
     return value
+}
+
+function validateBaseURL(value: string | undefined): string {
+    if (value === undefined) return DEFAULT_BASE_URL
+    if (typeof value !== 'string' || !value.trim()) {
+        throw new TypeError('baseURL must be a non-empty HTTP(S) URL string.')
+    }
+    let parsed: URL
+    try {
+        parsed = new URL(value)
+    } catch {
+        throw new TypeError('baseURL must be a valid HTTP(S) URL.')
+    }
+    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        throw new TypeError('baseURL must use http: or https: without embedded credentials.')
+    }
+    if (parsed.search || parsed.hash) {
+        throw new TypeError('baseURL must not include query parameters or a hash fragment.')
+    }
+    return parsed.toString().replace(/\/+$/, '')
+}
+
+function normalizeRetry(value: number | false | undefined): number {
+    if (value === undefined || value === false) return 0
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        throw new TypeError('retry must be false or a non-negative safe integer.')
+    }
+    return value
+}
+
+function validateRetryDelay(
+    value: number | ((context: IgdbRetryContext) => number) | undefined,
+): number | ((context: IgdbRetryContext) => number) {
+    if (value === undefined) return 0
+    if (typeof value === 'function') return value
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 2_147_483_647) {
+        throw new TypeError('retryDelay must be a non-negative finite number or function.')
+    }
+    return value
+}
+
+function normalizeRetryStatusCodes(codes: readonly number[] | undefined): ReadonlySet<number> {
+    if (codes === undefined) return new Set(DEFAULT_RETRY_STATUS_CODES)
+    if (
+        !Array.isArray(codes) ||
+        codes.some((code) => typeof code !== 'number' || !Number.isInteger(code) || code < 100 || code > 599)
+    ) {
+        throw new TypeError('retryStatusCodes must be an array of HTTP status codes (100-599).')
+    }
+    return new Set(codes)
+}
+
+function sleepWithBudget(ms: number, budget: Deadline): Promise<void> {
+    if (ms <= 0) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+        if (budget.signal.aborted) {
+            reject(budget.error('request'))
+            return
+        }
+        const onAbort = (): void => {
+            clearTimeout(timer)
+            reject(budget.error('request'))
+        }
+        const timer = setTimeout(() => {
+            budget.signal.removeEventListener('abort', onAbort)
+            resolve()
+        }, ms)
+        budget.signal.addEventListener('abort', onAbort, { once: true })
+    })
+}
+
+interface RateLimiter {
+    acquire(budget: Deadline): Promise<() => void>
+}
+
+function createRateLimiter(option: boolean | IgdbRateLimitOptions | undefined): RateLimiter | undefined {
+    if (!option) return undefined
+    const maxPerSecond = option === true ? 4 : (option.maxPerSecond ?? 4)
+    const maxConcurrent = option === true ? 8 : (option.maxConcurrent ?? 8)
+    if (typeof maxPerSecond !== 'number' || !Number.isFinite(maxPerSecond) || maxPerSecond <= 0) {
+        throw new TypeError('rateLimit.maxPerSecond must be a positive finite number.')
+    }
+    if (typeof maxConcurrent !== 'number' || !Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1) {
+        throw new TypeError('rateLimit.maxConcurrent must be a positive safe integer.')
+    }
+
+    const windowMs = 1000
+    const timestamps: number[] = []
+    let active = 0
+    const waiters: (() => void)[] = []
+
+    const wake = (): void => {
+        if (active < maxConcurrent) {
+            const next = waiters.shift()
+            next?.()
+        }
+    }
+
+    return {
+        async acquire(budget: Deadline): Promise<() => void> {
+            for (;;) {
+                if (budget.signal.aborted) throw budget.error('request')
+                if (active >= maxConcurrent) {
+                    // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits sequentially for a free concurrency slot.
+                    await new Promise<void>((resolve, reject) => {
+                        const onAbort = (): void => {
+                            const idx = waiters.indexOf(onWake)
+                            if (idx !== -1) waiters.splice(idx, 1)
+                            reject(budget.error('request'))
+                        }
+                        const onWake = (): void => {
+                            budget.signal.removeEventListener('abort', onAbort)
+                            resolve()
+                        }
+                        waiters.push(onWake)
+                        budget.signal.addEventListener('abort', onAbort, { once: true })
+                    })
+                    continue
+                }
+                const now = Date.now()
+                while (timestamps.length > 0 && now - timestamps[0]! >= windowMs) {
+                    timestamps.shift()
+                }
+                if (timestamps.length >= maxPerSecond) {
+                    const waitMs = Math.max(1, windowMs - (now - timestamps[0]!))
+                    // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits for the sliding window to advance.
+                    await sleepWithBudget(waitMs, budget)
+                    continue
+                }
+                timestamps.push(now)
+                active += 1
+                let released = false
+                return () => {
+                    if (released) return
+                    released = true
+                    active -= 1
+                    wake()
+                }
+            }
+        },
+    }
 }
 
 function isTokenCache(value: unknown): value is IgdbTokenCache {
@@ -229,7 +426,7 @@ function retryAfter(response: Response): number | undefined {
 
 /** @internal */
 export function createTransport(options: IgdbClientOptions): Transport {
-    const defaultTimeout = validateTimeout(options.timeoutMs ?? 10_000)
+    const defaultTimeout = validateTimeout(options.timeout ?? 10_000)
 
     if ('emulator' in options && options.emulator !== undefined) {
         if (
@@ -238,9 +435,14 @@ export function createTransport(options: IgdbClientOptions): Transport {
             options.clientSecret !== undefined ||
             options.tokenCache !== undefined ||
             options.dedupeAuth !== undefined ||
+            options.baseURL !== undefined ||
+            options.retry !== undefined ||
+            options.retryDelay !== undefined ||
+            options.retryStatusCodes !== undefined ||
+            options.rateLimit !== undefined ||
             options.fetch !== undefined
         ) {
-            throw new TypeError('emulator cannot be combined with authentication, tokenCache, dedupeAuth, or fetch.')
+            throw new TypeError('emulator cannot be combined with authentication, transport, or fetch options.')
         }
         const executor = resolveEmulatorExecutor(options.emulator)
         return {
@@ -249,7 +451,7 @@ export function createTransport(options: IgdbClientOptions): Transport {
                 if (typeof body !== 'string') throw new TypeError('The query body must be a string.')
                 if (!plan) throw new TypeError('Emulator requests require a structured query plan.')
                 const budget = deadline(
-                    validateTimeout(requestOptions?.timeoutMs ?? defaultTimeout),
+                    validateTimeout(requestOptions?.timeout ?? defaultTimeout),
                     requestOptions?.signal,
                 )
                 try {
@@ -284,6 +486,11 @@ export function createTransport(options: IgdbClientOptions): Transport {
     if (rawDedupeAuth !== undefined && typeof rawDedupeAuth !== 'boolean') {
         throw new TypeError('dedupeAuth must be a boolean.')
     }
+    const baseURL = validateBaseURL(options.baseURL)
+    const defaultRetry = normalizeRetry(options.retry)
+    const defaultRetryDelay = validateRetryDelay(options.retryDelay)
+    const defaultRetryStatusCodes = normalizeRetryStatusCodes(options.retryStatusCodes)
+    const rateLimiter = createRateLimiter(options.rateLimit)
     const configuredFetch = options.fetch
     const defaultFetch = configuredFetch ?? globalThis.fetch
     const tokenCache =
@@ -501,16 +708,31 @@ export function createTransport(options: IgdbClientOptions): Transport {
         async request(endpoint, body, requestOptions = {}) {
             if (!/^[a-z][a-z0-9_]*(?:\/count)?$/.test(endpoint)) throw new TypeError('Invalid IGDB endpoint.')
             if (typeof body !== 'string') throw new TypeError('The query body must be a string.')
-            const budget = deadline(validateTimeout(requestOptions.timeoutMs ?? defaultTimeout), requestOptions.signal)
+            const maxRetries = requestOptions.retry === undefined ? defaultRetry : normalizeRetry(requestOptions.retry)
+            const retryDelayOpt =
+                requestOptions.retryDelay === undefined
+                    ? defaultRetryDelay
+                    : validateRetryDelay(requestOptions.retryDelay)
+            const retryCodes =
+                requestOptions.retryStatusCodes === undefined
+                    ? defaultRetryStatusCodes
+                    : normalizeRetryStatusCodes(requestOptions.retryStatusCodes)
+            const budget = deadline(validateTimeout(requestOptions.timeout ?? defaultTimeout), requestOptions.signal)
             try {
                 let staleAccessToken: string | undefined
-                for (let attempt = 0; ; attempt++) {
+                let authRetries = 0
+                let transientRetries = 0
+                for (;;) {
                     const phase = clientSecret === undefined ? 'request' : 'auth'
                     if (budget.signal.aborted) throw budget.error(phase)
+                    // oxlint-disable-next-line no-await-in-loop -- Auth and retry attempts are inherently sequential.
                     const token = await getToken(budget, staleAccessToken)
+                    // oxlint-disable-next-line no-await-in-loop -- Rate limiting must gate each attempt sequentially.
+                    const release = rateLimiter ? await rateLimiter.acquire(budget) : undefined
                     try {
+                        // oxlint-disable-next-line no-await-in-loop -- Request attempt runs inside retry loop.
                         return await json(
-                            `https://api.igdb.com/v4/${endpoint}`,
+                            `${baseURL}/${endpoint}`,
                             {
                                 method: 'POST',
                                 headers: {
@@ -531,20 +753,24 @@ export function createTransport(options: IgdbClientOptions): Transport {
                             error.status === 401
                         ) {
                             if (tokenCache !== undefined) {
-                                if (attempt === 0) {
+                                if (authRetries === 0) {
+                                    authRetries += 1
                                     staleAccessToken = token.accessToken
                                     continue
                                 }
                                 // Final 401 after retry: evict only if no shared refresh is in flight and cache still holds this token.
                                 if (!dedupeAuth || !pendingCached) {
+                                    // oxlint-disable-next-line no-await-in-loop -- Evicting stale token on final 401.
                                     const cacheKey = derivedCacheKey ?? (await resolveCacheKey(budget))
                                     const rawCurrent = tokenCache.get(cacheKey)
                                     const current = isPromiseLike(rawCurrent)
-                                        ? await within(Promise.resolve(rawCurrent), budget, 'auth')
+                                        ? // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.get on final 401.
+                                          await within(Promise.resolve(rawCurrent), budget, 'auth')
                                         : rawCurrent
                                     if (!isValidToken(current) || current.accessToken === token.accessToken) {
                                         const deletion = tokenCache.delete(cacheKey)
                                         if (isPromiseLike(deletion)) {
+                                            // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.delete on final 401.
                                             await within(Promise.resolve(deletion), budget, 'auth')
                                         }
                                     }
@@ -554,10 +780,44 @@ export function createTransport(options: IgdbClientOptions): Transport {
                                     // An older in-flight request must not evict a more recently acquired token.
                                     cached = undefined
                                 }
-                                if (attempt === 0) continue
+                                if (authRetries === 0) {
+                                    authRetries += 1
+                                    continue
+                                }
                             }
                         }
+
+                        if (
+                            transientRetries < maxRetries &&
+                            error instanceof IgdbError &&
+                            error.phase === 'request' &&
+                            error.code === 'HTTP_ERROR' &&
+                            error.status !== undefined &&
+                            retryCodes.has(error.status)
+                        ) {
+                            transientRetries += 1
+                            const configuredDelay =
+                                typeof retryDelayOpt === 'function'
+                                    ? retryDelayOpt({
+                                          attempt: transientRetries,
+                                          status: error.status,
+                                          retryAfter: error.retryAfter,
+                                          error,
+                                      })
+                                    : retryDelayOpt
+                            const retryAfterMs = error.retryAfter === undefined ? 0 : Math.ceil(error.retryAfter * 1000)
+                            const waitMs = Math.max(
+                                0,
+                                Number.isFinite(configuredDelay) ? configuredDelay : 0,
+                                retryAfterMs,
+                            )
+                            // oxlint-disable-next-line no-await-in-loop -- Backoff delay before the next retry attempt.
+                            await sleepWithBudget(waitMs, budget)
+                            continue
+                        }
                         throw error
+                    } finally {
+                        release?.()
                     }
                 }
             } finally {

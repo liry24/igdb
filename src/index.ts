@@ -35,6 +35,8 @@ export type * from './schema.js'
 export {
     createMemoryTokenCache,
     type IgdbClientOptions,
+    type IgdbRateLimitOptions,
+    type IgdbRetryContext,
     type IgdbToken,
     type IgdbTokenCache,
     type RequestOptions,

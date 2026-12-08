@@ -1,5 +1,12 @@
 import type { IgdbEmulatorOptions } from '../emulator.js'
-import type { Endpoint, IgdbEmulator, IgdbErrorPhase, IgdbTokenCache } from '../index.js'
+import type {
+    Endpoint,
+    IgdbEmulator,
+    IgdbErrorPhase,
+    IgdbRateLimitOptions,
+    IgdbRetryContext,
+    IgdbTokenCache,
+} from '../index.js'
 
 /** Minimal structural representation of ViteHub's `SecretEnv<T>` so consumers do not require Node/ViteHub ambient types. */
 export interface ViteHubSecretLike<T = string> {
@@ -282,7 +289,17 @@ export interface ViteHubIgdbOptions {
      */
     readonly emulator?: boolean | 'fallback' | IgdbEmulator | IgdbEmulatorOptions | undefined
     /** Default request timeout in milliseconds. */
-    readonly timeoutMs?: number | undefined
+    readonly timeout?: number | undefined
+    /** Base URL for IGDB v4 requests (for example a CORS proxy). */
+    readonly baseURL?: string | undefined
+    /** Maximum retry attempts for transient failures. Default: `false`. */
+    readonly retry?: number | false | undefined
+    /** Delay between retries in milliseconds, or a function computing it. */
+    readonly retryDelay?: number | ((context: IgdbRetryContext) => number) | undefined
+    /** HTTP status codes eligible for retry. */
+    readonly retryStatusCodes?: readonly number[] | undefined
+    /** Opt-in client-side rate limiter (`true` uses IGDB's 4 req/s & 8 concurrent limits). */
+    readonly rateLimit?: boolean | IgdbRateLimitOptions | undefined
     /** Custom `fetch` implementation. */
     readonly fetch?: typeof globalThis.fetch | undefined
 }

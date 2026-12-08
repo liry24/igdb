@@ -106,7 +106,7 @@ const emulatorOptions: IgdbEmulatorOptions = {
     onQuery: (_ctx: IgdbEmulatorQueryContext) => undefined,
 }
 const emulator: IgdbEmulator = createIgdbEmulator(emulatorOptions)
-const emulatedClient = createIgdbClient({ emulator, timeoutMs: 5_000 })
+const emulatedClient = createIgdbClient({ emulator, timeout: 5_000 })
 const emulatedRows = await emulatedClient.query('games').fields('id', 'slug', 'name', 'cover.image_id').search('sf6')
 type EmulatedRow = (typeof emulatedRows)[number]
 export type EmulatedSlug = Expect<Equal<EmulatedRow['slug'], string | undefined>>

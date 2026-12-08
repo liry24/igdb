@@ -139,10 +139,10 @@ describe('fluent queries', () => {
     it('uses a per-execution timeout in place of the client default', async () => {
         vi.useFakeTimers()
         const fetch = vi.fn<typeof globalThis.fetch>(() => new Promise(() => {}))
-        const query = createIgdbClient({ clientId: 'client', accessToken: 'token', timeoutMs: 1000, fetch }).query(
+        const query = createIgdbClient({ clientId: 'client', accessToken: 'token', timeout: 1000, fetch }).query(
             'games',
         )
-        const rejection = query.execute({ timeoutMs: 20 }).catch((cause: unknown) => cause)
+        const rejection = query.execute({ timeout: 20 }).catch((cause: unknown) => cause)
 
         await vi.advanceTimersByTimeAsync(20)
         expect(await rejection).toMatchObject({ code: 'TIMEOUT', phase: 'request' })

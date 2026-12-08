@@ -61,9 +61,9 @@ type QueryExecutor<E extends Endpoint> = {
     ): Promise<IgdbResult<number>>
 }
 
-function validateTimeoutMs(value: number): void {
+function validateTimeout(value: number): void {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
-        throw new TypeError('timeoutMs must be a positive number no greater than 2147483647.')
+        throw new TypeError('timeout must be a positive number no greater than 2147483647.')
     }
 }
 
@@ -118,7 +118,7 @@ function resolveExecution(options: ViteHubIgdbOptions): ExecutionPlan {
 }
 
 function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
-    if (options.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
+    if (options.timeout !== undefined) validateTimeout(options.timeout)
     if (options.accessToken !== undefined && options.clientSecret !== undefined) {
         throw new TypeError('Provide at most one of accessToken or clientSecret.')
     }
@@ -234,7 +234,7 @@ function executeCached<T>(
     keyPrefix?: string,
 ): Promise<IgdbResult<T>> {
     const sharedOptions: RequestOptions | undefined =
-        requestOptions?.timeoutMs === undefined ? undefined : { timeoutMs: requestOptions.timeoutMs }
+        requestOptions?.timeout === undefined ? undefined : { timeout: requestOptions.timeout }
     const shared = runCached(
         cache,
         endpoint,
@@ -381,7 +381,7 @@ export class ViteHubIgdbQuery<
 
     /** Execute the query and return a ViteHub `[error, data]` Result tuple. */
     async execute(options?: RequestOptions): Promise<IgdbResult<QueryResult<E, Selection, Excluded>[]>> {
-        if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
+        if (options?.timeout !== undefined) validateTimeout(options.timeout)
         const result = await this.#run.execute(this.#endpoint, this, this.#clauses, options)
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Projection matches Selection on success.
         return result as IgdbResult<QueryResult<E, Selection, Excluded>[]>
@@ -396,7 +396,7 @@ export class ViteHubIgdbQuery<
      * @see https://api-docs.igdb.com/#examples
      */
     async count(options?: RequestOptions): Promise<IgdbResult<number>> {
-        if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
+        if (options?.timeout !== undefined) validateTimeout(options.timeout)
         return this.#run.count(this.#endpoint, this, this.#clauses, options)
     }
 
@@ -425,7 +425,7 @@ export class ViteHubIgdbQuery<
                 ? undefined
                 : {
                       ...(options.signal === undefined ? {} : { signal: options.signal }),
-                      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+                      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
                   }
         let offset = this.#clauses.offset ?? 0
         const pageLimit = maxPages ?? Number.POSITIVE_INFINITY
@@ -515,7 +515,7 @@ export class ViteHubIgdbMultiQuery<Result extends Record<string, unknown>> imple
 
     /** Execute the multiquery and return a ViteHub `[error, data]` Result tuple. */
     async execute(options?: RequestOptions): Promise<IgdbResult<Result>> {
-        if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
+        if (options?.timeout !== undefined) validateTimeout(options.timeout)
         return this.#run(this, this.#callback, this.#cache, options)
     }
 
@@ -608,7 +608,12 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
         }
         const shared = {
             clientId: plan.clientId,
-            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+            ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
+            ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
+            ...(options.retry === undefined ? {} : { retry: options.retry }),
+            ...(options.retryDelay === undefined ? {} : { retryDelay: options.retryDelay }),
+            ...(options.retryStatusCodes === undefined ? {} : { retryStatusCodes: options.retryStatusCodes }),
+            ...(options.rateLimit === undefined ? {} : { rateLimit: options.rateLimit }),
             ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
         }
         let client: IgdbClient
@@ -632,7 +637,7 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
         }
         const client = createIgdbClient({
             emulator,
-            ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+            ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
         })
         cachedEmulatorClient = { emulator, client }
         return client
