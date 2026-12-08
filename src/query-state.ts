@@ -1,4 +1,5 @@
 import type { OrderAst, PredicateAst, QueryPlan } from './emulator-bridge.js'
+import { endpoints } from './endpoints.js'
 import {
     compileOrder,
     compilePredicate,
@@ -27,23 +28,52 @@ const fieldPathPattern = /^(?:\*|[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*(?:\.\*)?)
 const excludePathPattern = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/
 // Searchable endpoints listed at https://api-docs.igdb.com/, plus Search itself.
 const searchableEndpoints = ['characters', 'collections', 'games', 'platforms', 'search', 'themes'] as const
+const endpointSet: ReadonlySet<string> = /* @__PURE__ */ new Set(endpoints)
+const searchableEndpointSet: ReadonlySet<string> = /* @__PURE__ */ new Set(searchableEndpoints)
 
 export type SearchableEndpoint = (typeof searchableEndpoints)[number]
 
+/** @internal O(1) endpoint allowlist check backed by a Set. */
+export function isKnownEndpoint(endpoint: unknown): endpoint is Endpoint {
+    return typeof endpoint === 'string' && endpointSet.has(endpoint)
+}
+
+function normalizeFieldPaths(paths: readonly string[], pattern: RegExp, errorMessage: string): readonly string[] {
+    const len = paths.length
+    if (len === 0) throw new TypeError(errorMessage)
+    const deduped: string[] = []
+    const seen = len > 8 ? new Set<string>() : undefined
+    for (let i = 0; i < len; i++) {
+        const path = paths[i]
+        if (typeof path !== 'string' || !pattern.test(path)) {
+            throw new TypeError(errorMessage)
+        }
+        if (seen) {
+            if (!seen.has(path)) {
+                seen.add(path)
+                deduped.push(path)
+            }
+        } else if (!deduped.includes(path)) {
+            deduped.push(path)
+        }
+    }
+    return deduped
+}
+
 /** @internal */
 export function applyFieldsState(state: QueryState, paths: readonly string[]): QueryState {
-    if (paths.length === 0 || paths.some((path) => typeof path !== 'string' || !fieldPathPattern.test(path))) {
-        throw new TypeError('fields() requires valid, nonempty IGDB field paths.')
-    }
-    return { ...state, fields: [...new Set(paths)] }
+    const fields = normalizeFieldPaths(paths, fieldPathPattern, 'fields() requires valid, nonempty IGDB field paths.')
+    return { ...state, fields }
 }
 
 /** @internal */
 export function applyExcludeState(state: QueryState, paths: readonly string[]): QueryState {
-    if (paths.length === 0 || paths.some((path) => typeof path !== 'string' || !excludePathPattern.test(path))) {
-        throw new TypeError('exclude() requires valid, nonempty, non-wildcard IGDB field paths.')
-    }
-    return { ...state, exclude: [...new Set(paths)] }
+    const exclude = normalizeFieldPaths(
+        paths,
+        excludePathPattern,
+        'exclude() requires valid, nonempty, non-wildcard IGDB field paths.',
+    )
+    return { ...state, exclude }
 }
 
 /** @internal */
@@ -70,7 +100,7 @@ export function applyOrderByState<E extends Endpoint>(
 
 /** @internal */
 export function applySearchState(endpoint: Endpoint, state: QueryState, text: string): QueryState {
-    if (!(searchableEndpoints as readonly Endpoint[]).includes(endpoint)) {
+    if (!searchableEndpointSet.has(endpoint)) {
         throw new TypeError('This IGDB endpoint does not support search().')
     }
     if (typeof text !== 'string') throw new TypeError('search() requires a string.')
@@ -95,22 +125,28 @@ export function applyOffsetState(state: QueryState, count: number): QueryState {
 
 /** @internal */
 export function serializeQueryState(state: QueryState): string {
-    const clauses = [`fields ${state.fields.join(',')};`]
-    if (state.exclude !== undefined && state.exclude.length > 0) clauses.push(`exclude ${state.exclude.join(',')};`)
-    if (state.search !== undefined) clauses.push(`search ${state.search};`)
-    if (state.where !== undefined) clauses.push(`where ${state.where};`)
-    if (state.orderBy !== undefined) clauses.push(`sort ${state.orderBy};`)
-    if (state.limit !== undefined) clauses.push(`limit ${state.limit};`)
-    if (state.offset !== undefined) clauses.push(`offset ${state.offset};`)
-    return clauses.join(' ')
+    const fieldsText = state.fields.length === 1 ? state.fields[0] : state.fields.join(',')
+    let out = `fields ${fieldsText};`
+    if (state.exclude !== undefined && state.exclude.length > 0) {
+        const excludeText = state.exclude.length === 1 ? state.exclude[0] : state.exclude.join(',')
+        out += ` exclude ${excludeText};`
+    }
+    if (state.search !== undefined) out += ` search ${state.search};`
+    if (state.where !== undefined) out += ` where ${state.where};`
+    if (state.orderBy !== undefined) out += ` sort ${state.orderBy};`
+    if (state.limit !== undefined) out += ` limit ${state.limit};`
+    if (state.offset !== undefined) out += ` offset ${state.offset};`
+    return out
 }
 
 /** @internal */
 export function serializeCountState(state: QueryState): string {
-    const clauses: string[] = []
-    if (state.search !== undefined) clauses.push(`search ${state.search};`)
-    if (state.where !== undefined) clauses.push(`where ${state.where};`)
-    return clauses.join(' ')
+    if (state.search !== undefined && state.where !== undefined) {
+        return `search ${state.search}; where ${state.where};`
+    }
+    if (state.search !== undefined) return `search ${state.search};`
+    if (state.where !== undefined) return `where ${state.where};`
+    return ''
 }
 
 /** @internal */

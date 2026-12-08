@@ -199,4 +199,14 @@ describe('typed APICalypse expressions', () => {
         expect(() => serializePredicate(gt(games.rating, 1e-7), 'games')).toThrow(RangeError)
         expect(JSON.stringify(games)).toBe('{}')
     })
+
+    it('reuses cached field references per endpoint while supporting deep uncached paths', () => {
+        expect(createFields('games')).toBe(games)
+        expect(createFields('games').cover.image_id).toBe(games.cover.image_id)
+        expect(createFields('platforms')).not.toBe(games)
+
+        // Depth beyond the internal cache limit (> 6) still resolves and serializes accurately.
+        const deepRef = (games as any).a.b.c.d.e.f.g.h
+        expect(serializePredicate(eq(deepRef, 42), 'games')).toBe('a.b.c.d.e.f.g.h = 42')
+    })
 })

@@ -59,6 +59,10 @@ export interface CompiledOrder {
 const references: WeakMap<object, Reference> = /* @__PURE__ */ new WeakMap()
 const predicates: WeakMap<object, PredicateEntry> = /* @__PURE__ */ new WeakMap()
 const orders: WeakMap<object, OrderEntry> = /* @__PURE__ */ new WeakMap()
+const fieldRootCache: Map<Endpoint, object> = /* @__PURE__ */ new Map()
+const FROZEN_EMPTY: Readonly<Record<string, never>> = /* @__PURE__ */ Object.freeze({})
+const MAX_CACHED_CHILDREN = 256
+const MAX_CACHED_DEPTH = 6
 const fieldNamePattern: RegExp = /^[a-z][a-z0-9_]*$/
 
 function isObject(value: unknown): value is object {
@@ -99,17 +103,22 @@ const RESERVED_FIELD_PROPS: ReadonlySet<string> = /* @__PURE__ */ new Set([
     'hasOwnProperty',
 ])
 
-function createReference(endpoint: Endpoint, path: string): object {
-    const children = new Map<string, object>()
-    const reference = new Proxy(Object.freeze({}), {
+function createReference(endpoint: Endpoint, path: string, depth: number): object {
+    let children: Map<string, object> | undefined
+    const reference = new Proxy(FROZEN_EMPTY, {
         get(_target, key): unknown {
             // Field references must not become thenables or break JS serialization/introspection.
             if (typeof key !== 'string' || RESERVED_FIELD_PROPS.has(key)) return undefined
             if (!fieldNamePattern.test(key)) throw new TypeError('Invalid IGDB field name.')
-            let child = children.get(key)
+            let child = children?.get(key)
             if (!child) {
-                child = createReference(endpoint, path ? `${path}.${key}` : key)
-                children.set(key, child)
+                child = createReference(endpoint, path ? `${path}.${key}` : key, depth + 1)
+                if (depth < MAX_CACHED_DEPTH) {
+                    if (!children) children = new Map<string, object>()
+                    if (children.size < MAX_CACHED_CHILDREN) {
+                        children.set(key, child)
+                    }
+                }
             }
             return child
         },
@@ -120,8 +129,13 @@ function createReference(endpoint: Endpoint, path: string): object {
 
 /** @internal Creates only the field paths accessed by the caller. */
 export function createFields<E extends Endpoint>(endpoint: E): EndpointFields<E> {
+    let root = fieldRootCache.get(endpoint)
+    if (!root) {
+        root = createReference(endpoint, '', 0)
+        fieldRootCache.set(endpoint, root)
+    }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The Proxy constructs typed field paths lazily instead of materializing the schema.
-    return createReference(endpoint, '') as EndpointFields<E>
+    return root as EndpointFields<E>
 }
 
 function hasDisallowedControlOrSurrogate(value: string): boolean {
@@ -248,24 +262,38 @@ function combine<E extends Endpoint>(
     operator: '&' | '|',
     conditions: readonly (Predicate<E> | undefined)[],
 ): Predicate<E> | undefined {
-    const entries: PredicateEntry<E>[] = []
-    for (const condition of conditions) {
-        if (condition !== undefined) entries.push(getPredicateEntry(condition))
+    let first: PredicateEntry<E> | undefined
+    let text = ''
+    let children: PredicateAst[] | undefined
+    const separator = operator === '&' ? ' & ' : ' | '
+
+    for (let i = 0; i < conditions.length; i++) {
+        const condition = conditions[i]
+        if (condition === undefined) continue
+        const entry = getPredicateEntry(condition)
+        if (!first) {
+            first = entry
+            text = entry.text
+        } else {
+            if (entry.endpoint !== first.endpoint) {
+                throw new TypeError('Cannot combine conditions from different IGDB endpoints.')
+            }
+            if (!children) {
+                children = [first.ast]
+            }
+            text += separator + entry.text
+            children.push(entry.ast)
+        }
     }
-    const first = entries[0]
+
     if (!first) return undefined
-    if (entries.some((entry) => entry.endpoint !== first.endpoint)) {
-        throw new TypeError('Cannot combine conditions from different IGDB endpoints.')
-    }
-    if (entries.length === 1) {
+    if (!children) {
         return predicate<E>(first.endpoint, first.text, first.ast)
     }
-    const text = `(${entries.map((entry) => entry.text).join(` ${operator} `)})`
-    const ast: PredicateAst = {
+    return predicate<E>(first.endpoint, `(${text})`, {
         kind: operator === '&' ? 'and' : 'or',
-        children: entries.map((entry) => entry.ast),
-    }
-    return predicate<E>(first.endpoint, text, ast)
+        children,
+    })
 }
 
 /** Undefined conditions are omitted; an empty conjunction is undefined. */
@@ -410,25 +438,28 @@ function listComparison<E extends Endpoint>(
 ): Predicate<E> {
     const reference = getReference(field)
     if (!Array.isArray(values)) throw new TypeError('Expected an array of IGDB values.')
-    const validated: Scalar[] = Array.from(values, validateScalar)
-    if (validated.length === 0) {
+    const len = values.length
+    if (len === 0) {
         if (empty === undefined) throw new RangeError('Array comparisons require at least one value.')
         return predicate<E>(reference.endpoint, empty ? '(id = 0 | id != 0)' : '(id = 0 & id != 0)', {
             kind: 'const',
             value: empty,
         })
     }
+    const validated: Scalar[] = []
+    let serialized = ''
+    for (let i = 0; i < len; i++) {
+        const item = validateScalar(values[i])
+        validated.push(item)
+        const formatted = formatScalar(item)
+        serialized = i === 0 ? formatted : `${serialized},${formatted}`
+    }
     const closing = bracket === '(' ? ')' : bracket === '[' ? ']' : '}'
-    const serialized = validated.map(formatScalar)
-    return predicate<E>(
-        reference.endpoint,
-        `${reference.path} ${operator} ${bracket}${serialized.join(',')}${closing}`,
-        {
-            kind,
-            path: reference.path,
-            values: Object.freeze(validated),
-        },
-    )
+    return predicate<E>(reference.endpoint, `${reference.path} ${operator} ${bracket}${serialized}${closing}`, {
+        kind,
+        path: reference.path,
+        values: validated,
+    })
 }
 
 /** Scalar membership. An empty list matches no records. */
