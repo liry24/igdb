@@ -46,6 +46,22 @@ type ValidatePath<T, Path extends string> = string extends Path
           ? Path
           : never
 
+type ValidateExcludePath<T, Path extends string> = string extends Path
+    ? never
+    : Path extends '*'
+      ? never
+      : Path extends `${infer Key}.${infer Tail}`
+        ? Key extends keyof T
+            ? [RelatedEntity<T[Key]>] extends [never]
+                ? never
+                : [ValidateExcludePath<RelatedEntity<T[Key]>, Tail>] extends [never]
+                  ? never
+                  : Path
+            : never
+        : Path extends keyof T
+          ? Path
+          : never
+
 type IsUnion<T, Whole = T> = T extends Whole ? ([Whole] extends [T] ? false : true) : never
 
 /** Validate the supplied literal paths without enumerating every schema path. */
@@ -58,30 +74,48 @@ export type ValidateFields<E extends Endpoint, Paths extends readonly string[]> 
                   : ValidatePath<EndpointMap[E], Paths[Index]>
           }
 
+/** Validate literal field paths passed to `.exclude()` (wildcards such as `'*'` are disallowed). */
+export type ValidateExcludeFields<E extends Endpoint, Paths extends readonly string[]> =
+    IsUnion<Paths> extends true
+        ? never
+        : {
+              [Index in keyof Paths]: IsUnion<Paths[Index]> extends true
+                  ? never
+                  : ValidateExcludePath<EndpointMap[E], Paths[Index]>
+          }
+
 type Head<Path extends string> = Path extends `${infer Key}.${string}` ? Key : Path
 type NestedPaths<Paths extends string, Key extends string> = Paths extends `${Key}.${infer Tail}` ? Tail : never
+type TopLevelPaths<Paths extends string> = Exclude<Paths, `${string}.${string}`>
 
-type SelectedKeys<T, Selection extends string> = Extract<
-    '*' extends Selection ? keyof T : Head<Selection> | 'id',
-    keyof T
+type SelectedKeys<T, Selection extends string, Excluded extends string = never> = Exclude<
+    Extract<'*' extends Selection ? keyof T : Head<Selection> | 'id', keyof T>,
+    TopLevelPaths<Excluded>
 >
 
-type ExpandedValue<T, Selection extends string> =
-    IsMany<T> extends true ? ProjectEntity<RelatedEntity<T>, Selection>[] : ProjectEntity<RelatedEntity<T>, Selection>
+type ExpandedValue<T, Selection extends string, Excluded extends string = never> =
+    IsMany<T> extends true
+        ? ProjectEntity<RelatedEntity<T>, Selection, Excluded>[]
+        : ProjectEntity<RelatedEntity<T>, Selection, Excluded>
 
-type SelectedValue<T, Selection extends string> = [Selection] extends [never]
+type SelectedValue<T, Selection extends string, Excluded extends string = never> = [Selection] extends [never]
     ? Unexpanded<T>
-    : ExpandedValue<T, Selection>
+    : ExpandedValue<T, Selection, Excluded>
 
-type ProjectEntity<T, Selection extends string> = {
-    [Key in keyof Pick<T, SelectedKeys<T, Selection>>]: SelectedValue<
+type ProjectEntity<T, Selection extends string, Excluded extends string = never> = {
+    [Key in keyof Pick<T, SelectedKeys<T, Selection, Excluded>>]: SelectedValue<
         T[Key],
-        NestedPaths<Selection, Extract<Key, string>>
+        NestedPaths<Selection, Extract<Key, string>>,
+        NestedPaths<Excluded, Extract<Key, string>>
     >
 }
 
 /**
- * One returned entity. IGDB includes id at each expanded object; other selected
- * properties remain optional because the API omits unavailable data.
+ * One returned entity. IGDB includes `id` at each expanded object unless excluded;
+ * other selected properties remain optional because the API omits unavailable data.
  */
-export type QueryResult<E extends Endpoint, Selection extends string = 'id'> = ProjectEntity<EndpointMap[E], Selection>
+export type QueryResult<
+    E extends Endpoint,
+    Selection extends string = 'id',
+    Excluded extends string = never,
+> = ProjectEntity<EndpointMap[E], Selection, Excluded>
