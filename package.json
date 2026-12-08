@@ -65,6 +65,8 @@
     },
     "scripts": {
         "build": "tsdown",
+        "bundle:size": "node scripts/measure-bundles.ts",
+        "preview:package": "npx --yes pkg-pr-new publish . --compact --previewVersion",
         "check": "npm run schema:check && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build && npm run typecheck:package && npm run pack:check",
         "schema:generate": "node scripts/generate-schema.ts",
         "schema:check": "node scripts/generate-schema.ts --check",
