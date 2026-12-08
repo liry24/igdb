@@ -1,5 +1,5 @@
 import type { QueryPlan } from './emulator-bridge.js'
-import { IgdbError } from './errors.js'
+import { typeError, rangeError, invalidResponse } from './errors.js'
 import type { OrderExpr, Predicate } from './expressions.js'
 import {
     applyExcludeState,
@@ -97,77 +97,55 @@ export class IgdbSubQuery<
         this.#state = state
     }
 
+    #derive<NextSelection extends string = Selection, NextExcluded extends string = Excluded>(
+        state: QueryState,
+    ): IgdbSubQuery<E, NextSelection, NextExcluded> {
+        return new IgdbSubQuery<E, NextSelection, NextExcluded>(this.#scope, this.#endpoint, state)
+    }
+
     /** Replace the selected fields. Dotted paths expand related records. */
     fields<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateFields<E, P>
     ): IgdbSubQuery<E, P[number], Excluded> {
-        return new IgdbSubQuery<E, P[number], Excluded>(
-            this.#scope,
-            this.#endpoint,
-            applyFieldsState(this.#state, paths),
-        )
+        return this.#derive<P[number]>(applyFieldsState(this.#state, paths))
     }
 
     /** Exclude specific non-wildcard fields from the sub-query response. */
     exclude<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateExcludeFields<E, P>
     ): IgdbSubQuery<E, Selection, P[number]> {
-        return new IgdbSubQuery<E, Selection, P[number]>(
-            this.#scope,
-            this.#endpoint,
-            applyExcludeState(this.#state, paths),
-        )
+        return this.#derive<Selection, P[number]>(applyExcludeState(this.#state, paths))
     }
 
     /** Replace the filter. Returning `undefined` removes the existing filter. */
     where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): IgdbSubQuery<E, Selection, Excluded> {
-        return new IgdbSubQuery<E, Selection, Excluded>(
-            this.#scope,
-            this.#endpoint,
-            applyWhereState(this.#endpoint, this.#state, callback),
-        )
+        return this.#derive(applyWhereState(this.#endpoint, this.#state, callback))
     }
 
     /** Replace the sort with one field expression. */
     orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): IgdbSubQuery<E, Selection, Excluded> {
-        return new IgdbSubQuery<E, Selection, Excluded>(
-            this.#scope,
-            this.#endpoint,
-            applyOrderByState(this.#endpoint, this.#state, callback),
-        )
+        return this.#derive(applyOrderByState(this.#endpoint, this.#state, callback))
     }
 
     /** Search by name on an endpoint that supports IGDB search. */
     search(text: [E] extends [SearchableEndpoint] ? string : never): IgdbSubQuery<E, Selection, Excluded> {
-        return new IgdbSubQuery<E, Selection, Excluded>(
-            this.#scope,
-            this.#endpoint,
-            applySearchState(this.#endpoint, this.#state, text),
-        )
+        return this.#derive(applySearchState(this.#endpoint, this.#state, text))
     }
 
     /** Set the page size, from 1 to 500. */
     limit(count: number): IgdbSubQuery<E, Selection, Excluded> {
-        return new IgdbSubQuery<E, Selection, Excluded>(
-            this.#scope,
-            this.#endpoint,
-            applyLimitState(this.#state, count),
-        )
+        return this.#derive(applyLimitState(this.#state, count))
     }
 
     /** Set the zero-based page offset. */
     offset(count: number): IgdbSubQuery<E, Selection, Excluded> {
-        return new IgdbSubQuery<E, Selection, Excluded>(
-            this.#scope,
-            this.#endpoint,
-            applyOffsetState(this.#state, count),
-        )
+        return this.#derive(applyOffsetState(this.#state, count))
     }
 
     /** Convert this sub-query into a `/{endpoint}/count` sub-query inside the multiquery batch. */
     count(): IgdbCountSubQuery<E> {
         if (this.#endpoint === 'search') {
-            throw new TypeError('The IGDB search endpoint does not support count().')
+            typeError('The IGDB search endpoint does not support count().')
         }
         return new IgdbCountSubQuery<E>(this.#scope, this.#endpoint, this.#state)
     }
@@ -263,16 +241,16 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
         }
         const raw = await this.#transport.request('multiquery', this.build(), options, plan)
         if (!Array.isArray(raw)) {
-            throw new IgdbError('INVALID_RESPONSE', 'request')
+            invalidResponse()
         }
         const byName = new Map<string, object>()
         for (const item of raw as readonly unknown[]) {
             if (item === null || typeof item !== 'object' || Array.isArray(item)) {
-                throw new IgdbError('INVALID_RESPONSE', 'request')
+                invalidResponse()
             }
             const name: unknown = Reflect.get(item, 'name')
             if (typeof name !== 'string' || byName.has(name)) {
-                throw new IgdbError('INVALID_RESPONSE', 'request')
+                invalidResponse()
             }
             byName.set(name, item)
         }
@@ -280,13 +258,13 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
         for (const { name, entry } of this.#entries) {
             const matched = byName.get(name)
             if (!matched) {
-                throw new IgdbError('INVALID_RESPONSE', 'request')
+                invalidResponse()
             }
             let entryValue: unknown
             if (entry.mode === 'count') {
                 const count: unknown = Object.hasOwn(matched, 'count') ? Reflect.get(matched, 'count') : undefined
                 if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
-                    throw new IgdbError('INVALID_RESPONSE', 'request')
+                    invalidResponse()
                 }
                 entryValue = count
             } else {
@@ -295,7 +273,7 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
                     !Array.isArray(rows) ||
                     rows.some((row: unknown) => row === null || typeof row !== 'object' || Array.isArray(row))
                 ) {
-                    throw new IgdbError('INVALID_RESPONSE', 'request')
+                    invalidResponse()
                 }
                 entryValue = rows
             }
@@ -331,7 +309,7 @@ const INVALID_MULTIQUERY_NAME_PATTERN = /[\u0000-\u001F\u007F"\\{};]/
 /** @internal Read compiled immutable multiquery entries so ViteHub can replay without re-invoking the callback. */
 export function getMultiQueryEntries(query: object): readonly CompiledMultiEntry[] {
     const entries = typeof query === 'object' && query !== null ? readMultiQueryEntries?.(query) : undefined
-    if (!entries) throw new TypeError('Expected an IgdbMultiQuery created by multiquery().')
+    if (!entries) typeError('Expected an IgdbMultiQuery created by multiquery().')
     return entries
 }
 
@@ -349,12 +327,12 @@ export function createMultiQuery<Entries extends Record<string, MultiQueryEntry>
     callback: (q: MultiqueryBuilder) => Entries,
 ): IgdbMultiQuery<MultiQueryResult<Entries>> {
     if (typeof callback !== 'function') {
-        throw new TypeError('multiquery() requires a callback.')
+        typeError('multiquery() requires a callback.')
     }
     const scope = Symbol('igdb.multiquery')
     const baseBuilder = <E extends Endpoint>(endpoint: E): IgdbSubQuery<E> => {
         if (!isKnownEndpoint(endpoint)) {
-            throw new TypeError('Unknown IGDB endpoint.')
+            typeError('Unknown IGDB endpoint.')
         }
         return new IgdbSubQuery<E>(scope, endpoint, DEFAULT_SUBQUERY_STATE)
     }
@@ -370,11 +348,11 @@ export function createMultiQuery<Entries extends Record<string, MultiQueryEntry>
 
     const resultMap = callback(builder)
     if (typeof resultMap !== 'object' || resultMap === null || Array.isArray(resultMap)) {
-        throw new TypeError('multiquery() callback must return an object of sub-queries.')
+        typeError('multiquery() callback must return an object of sub-queries.')
     }
     const rawEntries = Object.entries(resultMap)
     if (rawEntries.length === 0 || rawEntries.length > MAX_MULTIQUERY_ENTRIES) {
-        throw new RangeError('multiquery() requires between 1 and 10 sub-queries.')
+        rangeError('multiquery() requires between 1 and 10 sub-queries.')
     }
     const compiled: CompiledMultiEntry[] = []
     for (let i = 0; i < rawEntries.length; i++) {
@@ -382,14 +360,14 @@ export function createMultiQuery<Entries extends Record<string, MultiQueryEntry>
         if (!pair) continue
         const [name, value] = pair
         if (name.length === 0 || RESERVED_MULTIQUERY_NAMES.has(name) || INVALID_MULTIQUERY_NAME_PATTERN.test(name)) {
-            throw new TypeError(`Invalid multiquery entry name: "${name}".`)
+            typeError(`Invalid multiquery entry name: "${name}".`)
         }
         const entry =
             typeof value === 'object' && value !== null
                 ? (readSubQuery?.(value) ?? readCountSubQuery?.(value))
                 : undefined
         if (!entry || entry.scope !== scope) {
-            throw new TypeError(`Invalid multiquery entry "${name}": expected a sub-query created by this callback.`)
+            typeError(`Invalid multiquery entry "${name}": expected a sub-query created by this callback.`)
         }
         compiled.push({ name, entry })
     }

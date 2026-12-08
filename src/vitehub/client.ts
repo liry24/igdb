@@ -73,9 +73,13 @@ type QueryExecutor<E extends Endpoint> = {
     ): Promise<IgdbResult<number>>
 }
 
+function typeError(message: string): never {
+    throw new TypeError(message)
+}
+
 function validateTimeout(value: number): void {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
-        throw new TypeError('timeout must be a positive number no greater than 2147483647.')
+        typeError('timeout must be a positive number no greater than 2147483647.')
     }
 }
 
@@ -114,7 +118,7 @@ function resolveExecution(options: ViteHubIgdbOptions): ExecutionPlan {
             options.accessToken === undefined &&
             options.clientSecret === undefined
         ) {
-            throw new TypeError('Provide at most one of accessToken or clientSecret.')
+            typeError('Provide at most one of accessToken or clientSecret.')
         }
         if (accessToken !== undefined && options.clientSecret === undefined) {
             return { mode: 'live', clientId, auth: 'accessToken', credential: accessToken }
@@ -132,17 +136,17 @@ function resolveExecution(options: ViteHubIgdbOptions): ExecutionPlan {
 function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
     if (options.timeout !== undefined) validateTimeout(options.timeout)
     if (options.accessToken !== undefined && options.clientSecret !== undefined) {
-        throw new TypeError('Provide at most one of accessToken or clientSecret.')
+        typeError('Provide at most one of accessToken or clientSecret.')
     }
     if (options.tokenCache !== undefined) {
         if (!isTokenCache(options.tokenCache)) {
-            throw new TypeError('tokenCache must implement get(), set(), and delete().')
+            typeError('tokenCache must implement get(), set(), and delete().')
         }
         if (options.accessToken !== undefined) {
-            throw new TypeError('tokenCache is only supported with clientSecret.')
+            typeError('tokenCache is only supported with clientSecret.')
         }
         if (options.kv !== undefined && options.kv !== false) {
-            throw new TypeError('tokenCache cannot be combined with kv.')
+            typeError('tokenCache cannot be combined with kv.')
         }
     }
     if (
@@ -151,10 +155,10 @@ function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
         typeof options.kv !== 'string' &&
         !isRecord(options.kv)
     ) {
-        throw new TypeError('kv must be a boolean, store name, KV handle, or KvTokenCacheOptions.')
+        typeError('kv must be a boolean, store name, KV handle, or KvTokenCacheOptions.')
     }
     if (options.fetch !== undefined && typeof options.fetch !== 'function') {
-        throw new TypeError('fetch must be a function.')
+        typeError('fetch must be a function.')
     }
     if (
         options.emulator !== undefined &&
@@ -162,13 +166,13 @@ function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
         typeof options.emulator !== 'boolean' &&
         !isRecord(options.emulator)
     ) {
-        throw new TypeError(
+        typeError(
             'emulator must be a boolean, "fallback", an IgdbEmulator, or IgdbEmulatorOptions (omit it for the default; "auto" was removed).',
         )
     }
     // Removed option: fail loudly instead of silently ignoring it.
     if (Reflect.get(options, 'dev') !== undefined) {
-        throw new TypeError(
+        typeError(
             'useIgdb({ dev }) was removed. Pass emulator: "fallback" where missing credentials should use the emulator.',
         )
     }
@@ -806,7 +810,7 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
             callback: (q: ViteHubMultiqueryBuilder) => Entries,
         ): ViteHubIgdbMultiQuery<MultiQueryResult<Entries>> {
             if (typeof callback !== 'function') {
-                throw new TypeError('multiquery() expects a builder callback function.')
+                typeError('multiquery() expects a builder callback function.')
             }
             const preview = inertPreviewClient.multiquery((q) => {
                 const wrapped = Object.assign(<E extends Endpoint>(endpoint: E): IgdbSubQuery<E> => q(endpoint), {

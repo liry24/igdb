@@ -1,4 +1,4 @@
-import { IgdbError } from './errors.js'
+import { typeError, rangeError, invalidResponse } from './errors.js'
 import type { OrderExpr, Predicate } from './expressions.js'
 import {
     applyExcludeState,
@@ -56,6 +56,12 @@ export class IgdbQuery<
         this.#state = state
     }
 
+    #derive<NextSelection extends string = Selection, NextExcluded extends string = Excluded>(
+        state: QueryState,
+    ): IgdbQuery<E, NextSelection, NextExcluded> {
+        return new IgdbQuery<E, NextSelection, NextExcluded>(this.#endpoint, this.#transport, state)
+    }
+
     /**
      * Replace the selected fields. Dotted paths (for example `'cover.image_id'`) expand related records.
      *
@@ -71,11 +77,7 @@ export class IgdbQuery<
     fields<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateFields<E, P>
     ): IgdbQuery<E, P[number], Excluded> {
-        return new IgdbQuery<E, P[number], Excluded>(
-            this.#endpoint,
-            this.#transport,
-            applyFieldsState(this.#state, paths),
-        )
+        return this.#derive<P[number]>(applyFieldsState(this.#state, paths))
     }
 
     /**
@@ -96,11 +98,7 @@ export class IgdbQuery<
     exclude<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateExcludeFields<E, P>
     ): IgdbQuery<E, Selection, P[number]> {
-        return new IgdbQuery<E, Selection, P[number]>(
-            this.#endpoint,
-            this.#transport,
-            applyExcludeState(this.#state, paths),
-        )
+        return this.#derive<Selection, P[number]>(applyExcludeState(this.#state, paths))
     }
 
     /**
@@ -116,11 +114,7 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#filters
      */
     where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): IgdbQuery<E, Selection, Excluded> {
-        return new IgdbQuery<E, Selection, Excluded>(
-            this.#endpoint,
-            this.#transport,
-            applyWhereState(this.#endpoint, this.#state, callback),
-        )
+        return this.#derive(applyWhereState(this.#endpoint, this.#state, callback))
     }
 
     /**
@@ -136,11 +130,7 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#sorting
      */
     orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): IgdbQuery<E, Selection, Excluded> {
-        return new IgdbQuery<E, Selection, Excluded>(
-            this.#endpoint,
-            this.#transport,
-            applyOrderByState(this.#endpoint, this.#state, callback),
-        )
+        return this.#derive(applyOrderByState(this.#endpoint, this.#state, callback))
     }
 
     /**
@@ -156,11 +146,7 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#search-1
      */
     search(text: [E] extends [SearchableEndpoint] ? string : never): IgdbQuery<E, Selection, Excluded> {
-        return new IgdbQuery<E, Selection, Excluded>(
-            this.#endpoint,
-            this.#transport,
-            applySearchState(this.#endpoint, this.#state, text),
-        )
+        return this.#derive(applySearchState(this.#endpoint, this.#state, text))
     }
 
     /**
@@ -172,11 +158,7 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#pagination
      */
     limit(count: number): IgdbQuery<E, Selection, Excluded> {
-        return new IgdbQuery<E, Selection, Excluded>(
-            this.#endpoint,
-            this.#transport,
-            applyLimitState(this.#state, count),
-        )
+        return this.#derive(applyLimitState(this.#state, count))
     }
 
     /**
@@ -188,11 +170,7 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#pagination
      */
     offset(count: number): IgdbQuery<E, Selection, Excluded> {
-        return new IgdbQuery<E, Selection, Excluded>(
-            this.#endpoint,
-            this.#transport,
-            applyOffsetState(this.#state, count),
-        )
+        return this.#derive(applyOffsetState(this.#state, count))
     }
 
     /**
@@ -238,16 +216,16 @@ export class IgdbQuery<
      */
     async count(options?: RequestOptions): Promise<number> {
         if (this.#endpoint === 'search') {
-            throw new TypeError('The IGDB search endpoint does not support count().')
+            typeError('The IGDB search endpoint does not support count().')
         }
         const plan = buildQueryPlan(this.#endpoint, this.#state, 'count')
         const result = await this.#transport.request(`${this.#endpoint}/count`, this.buildCount(), options, plan)
         if (typeof result !== 'object' || result === null || Array.isArray(result) || !Object.hasOwn(result, 'count')) {
-            throw new IgdbError('INVALID_RESPONSE', 'request')
+            invalidResponse()
         }
         const count: unknown = Reflect.get(result, 'count')
         if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
-            throw new IgdbError('INVALID_RESPONSE', 'request')
+            invalidResponse()
         }
         return count
     }
@@ -267,7 +245,7 @@ export class IgdbQuery<
             !Array.isArray(result) ||
             result.some((record: unknown) => record === null || typeof record !== 'object' || Array.isArray(record))
         ) {
-            throw new IgdbError('INVALID_RESPONSE', 'request')
+            invalidResponse()
         }
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- IGDB owns the selected entity shapes; only the response envelope is checked here.
         return result as QueryResult<E, Selection, Excluded>[]
@@ -291,15 +269,15 @@ export class IgdbQuery<
      */
     paginate(options?: PaginateOptions): AsyncGenerator<QueryResult<E, Selection, Excluded>[], void, undefined> {
         if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
-            throw new TypeError('paginate() options must be an object.')
+            typeError('paginate() options must be an object.')
         }
         const pageSize = options?.pageSize ?? this.#state.limit ?? 500
         if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500) {
-            throw new RangeError('pageSize must be an integer from 1 to 500.')
+            rangeError('pageSize must be an integer from 1 to 500.')
         }
         const maxPages = options?.maxPages
         if (maxPages !== undefined && (!Number.isSafeInteger(maxPages) || maxPages < 1)) {
-            throw new RangeError('maxPages must be a positive safe integer.')
+            rangeError('maxPages must be a positive safe integer.')
         }
         let requestOptions: RequestOptions | undefined
         if (options !== undefined) {
@@ -345,7 +323,7 @@ export class IgdbQuery<
 export function getQuerySnapshot(query: object): { readonly endpoint: Endpoint; readonly state: QueryState } {
     const snapshot = typeof query === 'object' && query !== null ? readQuerySnapshot?.(query) : undefined
     if (!snapshot) {
-        throw new TypeError('Expected an IgdbQuery created by createIgdbClient().query().')
+        typeError('Expected an IgdbQuery created by createIgdbClient().query().')
     }
     return snapshot
 }

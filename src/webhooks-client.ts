@@ -1,5 +1,5 @@
-import { endpoints } from './endpoints.js'
-import { IgdbError } from './errors.js'
+import { invalidResponse, typeError } from './errors.js'
+import { isKnownEndpoint } from './query-state.js'
 import type { Endpoint } from './schema.js'
 import type { RequestOptions, Transport } from './transport.js'
 
@@ -103,13 +103,13 @@ function hasControlChar(value: string): boolean {
 
 function assertPositiveInt(value: number, name: string): void {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
-        throw new TypeError(`${name} must be a positive safe integer.`)
+        typeError(`${name} must be a positive safe integer.`)
     }
 }
 
 function assertWebhookEndpoint(endpoint: Endpoint): void {
-    if (typeof endpoint !== 'string' || endpoint === 'search' || !endpoints.includes(endpoint)) {
-        throw new TypeError('Unknown or unsupported IGDB webhook endpoint.')
+    if (endpoint === 'search' || !isKnownEndpoint(endpoint)) {
+        typeError('Unknown or unsupported IGDB webhook endpoint.')
     }
 }
 
@@ -135,7 +135,7 @@ function parseSingleWebhook(value: unknown): IgdbWebhook {
         return value[0]
     }
     if (isWebhookObject(value)) return value
-    throw new IgdbError('INVALID_RESPONSE', 'request')
+    return invalidResponse()
 }
 
 /** @internal Create the `client.webhooks` management interface backed by a `Transport`. */
@@ -144,28 +144,28 @@ export function createWebhooksClient(transport: Transport): IgdbWebhooksClient {
         async register(endpoint, params, options) {
             assertWebhookEndpoint(endpoint)
             if (typeof params !== 'object' || params === null) {
-                throw new TypeError('Webhook registration parameters must be an object.')
+                typeError('Webhook registration parameters must be an object.')
             }
             if (typeof params.url !== 'string' || !params.url.trim() || hasControlChar(params.url)) {
-                throw new TypeError('Webhook url must be a non-empty HTTPS URL string.')
+                typeError('Webhook url must be a non-empty HTTPS URL string.')
             }
             let parsedUrl: URL
             try {
                 parsedUrl = new URL(params.url)
             } catch {
-                throw new TypeError('Webhook url must be a valid HTTPS URL.')
+                typeError('Webhook url must be a valid HTTPS URL.')
             }
             if (parsedUrl.protocol !== 'https:') {
-                throw new TypeError('Webhook url must use https:.')
+                typeError('Webhook url must use https:.')
             }
             if (parsedUrl.username || parsedUrl.password || parsedUrl.hash) {
-                throw new TypeError('Webhook url must not contain embedded credentials or a hash fragment.')
+                typeError('Webhook url must not contain embedded credentials or a hash fragment.')
             }
             if (!VALID_METHODS.has(params.method)) {
-                throw new TypeError("Webhook method must be 'create', 'update', or 'delete'.")
+                typeError("Webhook method must be 'create', 'update', or 'delete'.")
             }
             if (typeof params.secret !== 'string' || !params.secret.trim() || hasControlChar(params.secret)) {
-                throw new TypeError('Webhook secret must be a non-empty string without control characters.')
+                typeError('Webhook secret must be a non-empty string without control characters.')
             }
             const form = new URLSearchParams({
                 url: parsedUrl.toString(),
@@ -187,7 +187,7 @@ export function createWebhooksClient(transport: Transport): IgdbWebhooksClient {
         async list(options) {
             const result = await transport.requestHttp('GET', 'webhooks/', {}, options)
             if (!Array.isArray(result) || !result.every(isWebhookObject)) {
-                throw new IgdbError('INVALID_RESPONSE', 'request')
+                return invalidResponse()
             }
             return result
         },
