@@ -161,7 +161,7 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
             const remainingSeconds = Math.floor((token.expiresAt - Date.now()) / 1000)
             if (remainingSeconds <= 0) return
 
-            const ttl = Math.max(minTtlSeconds, remainingSeconds)
+            const ttl: `${number}s` = `${Math.max(minTtlSeconds, remainingSeconds)}s`
             await runKvOp('set', (store) =>
                 store.set(fullKey, { accessToken: token.accessToken, expiresAt: token.expiresAt }, { ttl }),
             )

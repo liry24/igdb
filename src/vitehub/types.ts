@@ -19,7 +19,7 @@ export type MaybeSecretString = string | ViteHubSecretLike
 /** Minimal structural KV handle compatible with `vite-hub/kv` (`KVStorage`). */
 export interface ViteHubKvLike {
     get<T = unknown>(key: string): Promise<readonly [unknown, T | null | undefined]>
-    set(key: string, value: unknown, options?: { ttl?: number }): Promise<readonly [unknown, unknown?]>
+    set(key: string, value: unknown, options?: { ttl?: `${number}s` }): Promise<readonly [unknown, unknown?]>
     delete(key: string): Promise<readonly [unknown, unknown?]>
     store?(name: string): ViteHubKvLike
 }

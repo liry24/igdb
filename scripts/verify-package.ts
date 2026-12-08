@@ -324,14 +324,14 @@ async function verify(): Promise<void> {
         },
     }
     const kvStoreData = new Map<string, unknown>()
-    const kvSetCalls: { key: string; ttl: number | undefined }[] = []
+    const kvSetCalls: { key: string; ttl: string | undefined }[] = []
     let kvGetCalls = 0
     const mockKv = {
         async get(key: string): Promise<readonly [undefined, unknown]> {
             kvGetCalls += 1
             return [undefined, kvStoreData.get(key) ?? null]
         },
-        async set(key: string, value: unknown, opts?: { ttl?: number }): Promise<readonly [undefined, void]> {
+        async set(key: string, value: unknown, opts?: { ttl?: string }): Promise<readonly [undefined, void]> {
             kvSetCalls.push({ key, ttl: opts?.ttl })
             kvStoreData.set(key, value)
             return [undefined, undefined]
@@ -598,7 +598,8 @@ async function verify(): Promise<void> {
     assert.equal(hubRows1?.[0]?.name, 'ViteHub Game')
     assert.equal(vitehubAuthCalls, 1)
     assert.equal(kvSetCalls.length, 1)
-    assert((kvSetCalls[0]?.ttl ?? 0) >= 60, 'KV token cache must enforce at least 60s TTL')
+    assert.match(kvSetCalls[0]?.ttl ?? '', /^\d+s$/u, 'KV token cache must pass Duration string TTL')
+    assert(Number.parseInt(kvSetCalls[0]?.ttl ?? '0', 10) >= 60, 'KV token cache must enforce at least 60s TTL')
     assert.match(kvSetCalls[0]?.key ?? '', /^igdb:token:v1:[0-9a-f]{64}$/u, 'KV token keys must be namespaced')
     const kvGetsBeforeL1 = kvGetCalls
     const [hubErr2, hubRows2] = await vitehubApi.useIgdbQuery('games', hubOpts).fields('name').limit(1)

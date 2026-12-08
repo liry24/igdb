@@ -29,7 +29,11 @@ const { mockServerEnvState, mockDefaultKvState } = vi.hoisted(() => ({
         handle: undefined as
             | {
                   get<T = unknown>(key: string): Promise<readonly [unknown, T | null | undefined]>
-                  set(key: string, value: unknown, options?: { ttl?: number }): Promise<readonly [unknown, unknown?]>
+                  set(
+                      key: string,
+                      value: unknown,
+                      options?: { ttl?: `${number}s` | undefined },
+                  ): Promise<readonly [unknown, unknown?]>
                   delete(key: string): Promise<readonly [unknown, unknown?]>
                   store?(name: string): unknown
               }
@@ -126,7 +130,7 @@ interface MockKvState {
     readonly kv: ViteHubKvLike
     readonly data: Map<string, unknown>
     readonly getCalls: string[]
-    readonly setCalls: { key: string; value: unknown; ttl?: number | undefined }[]
+    readonly setCalls: { key: string; value: unknown; ttl?: `${number}s` | undefined }[]
     readonly deleteCalls: string[]
     readonly namedStores: string[]
 }
@@ -141,7 +145,7 @@ function createMockKv(
 ): MockKvState {
     const data = new Map<string, unknown>()
     const getCalls: string[] = []
-    const setCalls: { key: string; value: unknown; ttl?: number | undefined }[] = []
+    const setCalls: { key: string; value: unknown; ttl?: `${number}s` | undefined }[] = []
     const deleteCalls: string[] = []
     const namedStores: string[] = []
 
@@ -152,7 +156,11 @@ function createMockKv(
             if (options.getError !== undefined) return [options.getError, undefined]
             return [undefined, (data.get(key) as T | undefined) ?? null]
         },
-        async set(key: string, value: unknown, opts?: { ttl?: number }): Promise<readonly [unknown, unknown?]> {
+        async set(
+            key: string,
+            value: unknown,
+            opts?: { ttl?: `${number}s` | undefined },
+        ): Promise<readonly [unknown, unknown?]> {
             setCalls.push({ key, value, ttl: opts?.ttl })
             if (options.throwOn === 'set') throw new Error('KV set boom')
             if (options.setError !== undefined) return [options.setError, undefined]
@@ -252,7 +260,7 @@ describe('createKvTokenCache()', () => {
         await cacheA.set('k1', token)
         expect(mock.setCalls).toHaveLength(1)
         expect(mock.setCalls[0]?.key).toBe('app:k1')
-        expect(mock.setCalls[0]?.ttl).toBeGreaterThanOrEqual(60)
+        expect(Number.parseInt(mock.setCalls[0]?.ttl ?? '0', 10)).toBeGreaterThanOrEqual(60)
 
         // L1 hit from same handle
         expect(await cacheA.get('k1')).toEqual(token)
@@ -284,7 +292,7 @@ describe('createKvTokenCache()', () => {
         const cache = createKvTokenCache({ kv: mock.kv })
 
         await cache.set('short', { accessToken: 'short-tok', expiresAt: 1_000_000 + 15_000 })
-        expect(mock.setCalls[0]?.ttl).toBe(60)
+        expect(mock.setCalls[0]?.ttl).toBe('60s')
 
         await cache.set('expired', { accessToken: 'dead-tok', expiresAt: 1_000_000 })
         expect(mock.setCalls).toHaveLength(1)
