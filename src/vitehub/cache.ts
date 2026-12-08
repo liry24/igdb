@@ -18,17 +18,17 @@ export interface NormalizedCacheOptions {
     readonly tags: CacheTags | undefined
 }
 
-type RunRows = () => Promise<unknown[]>
-type CachedRunner = (key: string, run: RunRows, context: IgdbCacheTagContext) => Promise<unknown[]>
+type RunValue = () => Promise<unknown>
+type CachedRunner = (key: string, run: RunValue, context: IgdbCacheTagContext) => Promise<unknown>
 type DefineCachedFunction = (
-    fn: (key: string, run: RunRows, context: IgdbCacheTagContext) => Promise<unknown[]>,
+    fn: (key: string, run: RunValue, context: IgdbCacheTagContext) => Promise<unknown>,
     options: Record<string, unknown>,
 ) => CachedRunner
 
 const textEncoder: TextEncoder = /* @__PURE__ */ new TextEncoder()
 const cachedRunners: Map<string, CachedRunner> = /* @__PURE__ */ new Map()
 const tagFunctionIds: WeakMap<object, number> = /* @__PURE__ */ new WeakMap()
-const runCachedCallback = (_key: string, run: RunRows): Promise<unknown[]> => run()
+const runCachedCallback = (_key: string, run: RunValue): Promise<unknown> => run()
 const identityCacheKey = (key: string): string => key
 let nextTagFunctionId = 0
 let cacheModule: Promise<DefineCachedFunction> | undefined
@@ -132,7 +132,7 @@ async function getCachedRunner(options: NormalizedCacheOptions): Promise<CachedR
     if (tags !== undefined) {
         runnerOptions.tags =
             typeof tags === 'function'
-                ? (_key: string, _run: RunRows, context: IgdbCacheTagContext) => tags(context)
+                ? (_key: string, _run: RunValue, context: IgdbCacheTagContext) => tags(context)
                 : tags
     }
     const runner = defineCachedFunction(runCachedCallback, runnerOptions)
@@ -148,15 +148,17 @@ async function sha256Hex(text: string): Promise<string> {
  * @internal Run `run` through a shared `vite-hub/cache` cached function keyed by `endpoint` and the query body.
  * `run` must throw to report failures so `staleIfError` can serve the stored rows.
  */
-export async function runCached(
+export async function runCached<T>(
     options: NormalizedCacheOptions,
     endpoint: Endpoint,
     query: string,
-    run: RunRows,
-): Promise<unknown[]> {
+    run: () => Promise<T>,
+    keyPrefix: string = endpoint,
+): Promise<T> {
     const existing = cachedRunners.get(options.id)
     const [runner, hash] = existing
         ? [existing, await sha256Hex(query)]
         : await Promise.all([getCachedRunner(options), sha256Hex(query)])
-    return runner(`${endpoint}:${hash}`, run, { endpoint, query })
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Cached runner preserves the return type of `run`.
+    return (await runner(`${keyPrefix}:${hash}`, run, { endpoint, query })) as T
 }

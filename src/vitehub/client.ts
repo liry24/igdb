@@ -41,12 +41,20 @@ interface QueryClauses<E extends Endpoint> {
     readonly cache?: NormalizedCacheOptions | undefined
 }
 
-type QueryExecutor<E extends Endpoint> = (
-    endpoint: E,
-    query: { build(): string },
-    clauses: QueryClauses<E>,
-    options?: RequestOptions,
-) => Promise<IgdbResult<unknown[]>>
+type QueryExecutor<E extends Endpoint> = {
+    execute(
+        endpoint: E,
+        query: { build(): string },
+        clauses: QueryClauses<E>,
+        options?: RequestOptions,
+    ): Promise<IgdbResult<unknown[]>>
+    count(
+        endpoint: E,
+        query: { buildCount(): string },
+        clauses: QueryClauses<E>,
+        options?: RequestOptions,
+    ): Promise<IgdbResult<number>>
+}
 
 function validateTimeoutMs(value: number): void {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
@@ -180,7 +188,7 @@ function replayQuery<E extends Endpoint>(
     client: IgdbClient,
     endpoint: E,
     { fields, exclude, where, orderBy, search, limit, offset }: QueryClauses<E>,
-): { execute(options?: RequestOptions): Promise<unknown[]> } {
+): { execute(options?: RequestOptions): Promise<unknown[]>; count(options?: RequestOptions): Promise<number> } {
     let query = client.query(endpoint)
     if (where !== undefined) query = query.where(() => where)
     if (orderBy !== undefined) query = query.orderBy(() => orderBy)
@@ -195,16 +203,13 @@ function replayQuery<E extends Endpoint>(
 }
 
 /** Resolve with `IGDB_ABORTED` when `signal` aborts, without cancelling the shared `result`. */
-function detachOnAbort(
-    result: Promise<IgdbResult<unknown[]>>,
-    signal: AbortSignal | undefined,
-): Promise<IgdbResult<unknown[]>> {
+function detachOnAbort<T>(result: Promise<IgdbResult<T>>, signal: AbortSignal | undefined): Promise<IgdbResult<T>> {
     if (signal === undefined) return result
     if (signal.aborted) {
         void result.catch(() => {})
         return Promise.resolve([igdbErrors.IGDB_ABORTED({ phase: 'request' }), undefined])
     }
-    return new Promise<IgdbResult<unknown[]>>((resolve, reject) => {
+    return new Promise<IgdbResult<T>>((resolve, reject) => {
         const onAbort = (): void => resolve([igdbErrors.IGDB_ABORTED({ phase: 'request' }), undefined])
         signal.addEventListener('abort', onAbort, { once: true })
         void result.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
@@ -215,25 +220,32 @@ function detachOnAbort(
  * Execute a live query through `vite-hub/cache`. The shared run never receives the caller's signal,
  * so one caller aborting does not cancel the request other callers (and the cache) are waiting on.
  */
-function executeCached(
+function executeCached<T>(
     cache: NormalizedCacheOptions,
     endpoint: Endpoint,
     queryText: string,
-    runLive: (sharedOptions: RequestOptions | undefined) => Promise<unknown[]>,
+    runLive: (sharedOptions: RequestOptions | undefined) => Promise<T>,
     requestOptions: RequestOptions | undefined,
-): Promise<IgdbResult<unknown[]>> {
+    keyPrefix?: string,
+): Promise<IgdbResult<T>> {
     const sharedOptions: RequestOptions | undefined =
         requestOptions?.timeoutMs === undefined ? undefined : { timeoutMs: requestOptions.timeoutMs }
-    const shared = runCached(cache, endpoint, queryText, async () => {
-        try {
-            return await runLive(sharedOptions)
-        } catch (error) {
-            // Throwing the Result error lets vite-hub/cache serve stored rows with staleIfError.
-            throw mapIgdbError(error)
-        }
-    }).then(
-        (rows): IgdbResult<unknown[]> => [undefined, rows],
-        (error: unknown): IgdbResult<unknown[]> => {
+    const shared = runCached(
+        cache,
+        endpoint,
+        queryText,
+        async () => {
+            try {
+                return await runLive(sharedOptions)
+            } catch (error) {
+                // Throwing the Result error lets vite-hub/cache serve stored rows with staleIfError.
+                throw mapIgdbError(error)
+            }
+        },
+        keyPrefix,
+    ).then(
+        (value): IgdbResult<T> => [undefined, value],
+        (error: unknown): IgdbResult<T> => {
             if (igdbErrors.is(error)) return [error, undefined]
             throw error
         },
@@ -352,12 +364,35 @@ export class ViteHubIgdbQuery<
         return (this.#built ??= this.#preview.build())
     }
 
+    /**
+     * Serialize the APICalypse count query body for `POST /v4/{endpoint}/count`.
+     *
+     * @returns The serialized `search` and `where` clauses.
+     * @see https://api-docs.igdb.com/#examples
+     */
+    buildCount(): string {
+        return this.#preview.buildCount()
+    }
+
     /** Execute the query and return a ViteHub `[error, data]` Result tuple. */
     async execute(options?: RequestOptions): Promise<IgdbResult<QueryResult<E, Selection, Excluded>[]>> {
         if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
-        const result = await this.#run(this.#endpoint, this, this.#clauses, options)
+        const result = await this.#run.execute(this.#endpoint, this, this.#clauses, options)
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Projection matches Selection on success.
         return result as IgdbResult<QueryResult<E, Selection, Excluded>[]>
+    }
+
+    /**
+     * Count matching records via `POST /v4/{endpoint}/count` and return a ViteHub `[error, count]` Result tuple.
+     * Supports `.cache()` on live executions.
+     *
+     * @param options - Optional per-request `signal` or timeout override.
+     * @returns `[undefined, count]` on success or `[error, undefined]` on failure.
+     * @see https://api-docs.igdb.com/#examples
+     */
+    async count(options?: RequestOptions): Promise<IgdbResult<number>> {
+        if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
+        return this.#run.count(this.#endpoint, this, this.#clauses, options)
     }
 
     /** Execute for `await` and Promise-compatible consumption, returning `[error, data]`. */
@@ -523,10 +558,51 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
         }
     }
 
+    async function countQuery<E extends Endpoint>(
+        endpoint: E,
+        query: { buildCount(): string },
+        clauses: QueryClauses<E>,
+        requestOptions?: RequestOptions,
+    ): Promise<IgdbResult<number>> {
+        if (requestOptions?.signal?.aborted) {
+            return [igdbErrors.IGDB_ABORTED({ phase: 'request' }), undefined]
+        }
+
+        const plan = resolveExecution(options)
+        if (plan.mode === 'unconfigured') {
+            return [igdbErrors.IGDB_CONFIG_MISSING(plan.envKey === undefined ? {} : { envKey: plan.envKey }), undefined]
+        }
+
+        if (plan.mode === 'live' && clauses.cache !== undefined) {
+            return executeCached(
+                clauses.cache,
+                endpoint,
+                query.buildCount(),
+                (sharedOptions) => replayQuery(getLiveClient(plan), endpoint, clauses).count(sharedOptions),
+                requestOptions,
+                `${endpoint}/count`,
+            )
+        }
+
+        const client =
+            plan.mode === 'emulator'
+                ? getEmulatorClient(plan.emulator ?? (await getOrCreateEmulator()))
+                : getLiveClient(plan)
+
+        try {
+            const total = await replayQuery(client, endpoint, clauses).count(requestOptions)
+            return [undefined, total]
+        } catch (error) {
+            return [mapIgdbError(error), undefined]
+        }
+    }
+
+    const queryExecutor = { execute: executeQuery, count: countQuery }
+
     return {
         query<E extends Endpoint>(endpoint: E): ViteHubIgdbQuery<E> {
             const preview = inertPreviewClient.query(endpoint)
-            return new ViteHubIgdbQuery<E>(endpoint, preview, {}, executeQuery)
+            return new ViteHubIgdbQuery<E>(endpoint, preview, {}, queryExecutor)
         },
         mode(): IgdbMode {
             return resolveExecution(options).mode
