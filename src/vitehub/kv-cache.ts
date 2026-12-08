@@ -109,21 +109,26 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
         }
     }
 
-    async function getFromKv(fullKey: string): Promise<IgdbToken | undefined> {
-        let raw: unknown
+    async function runKvOp<T>(
+        operation: 'get' | 'set' | 'delete',
+        fn: (store: ViteHubKvLike) => Promise<readonly [unknown, T?]>,
+    ): Promise<T | undefined> {
         try {
             const store = await getStore()
-            const [error, value] = await store.get(fullKey)
+            const [error, value] = await fn(store)
             if (error !== undefined && error !== null) {
-                handleKvError(error, 'get')
+                handleKvError(error, operation)
                 return undefined
             }
-            raw = value
+            return value
         } catch (error) {
-            handleKvError(error, 'get')
+            handleKvError(error, operation)
             return undefined
         }
+    }
 
+    async function getFromKv(fullKey: string): Promise<IgdbToken | undefined> {
+        const raw = await runKvOp('get', (store) => store.get(fullKey))
         if (!isValidToken(raw)) return undefined
         const token: IgdbToken = { accessToken: raw.accessToken, expiresAt: raw.expiresAt }
         if (l1) await l1.set(fullKey, token)
@@ -157,34 +162,15 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
             if (remainingSeconds <= 0) return
 
             const ttl = Math.max(minTtlSeconds, remainingSeconds)
-            try {
-                const store = await getStore()
-                const [error] = await store.set(
-                    fullKey,
-                    { accessToken: token.accessToken, expiresAt: token.expiresAt },
-                    { ttl },
-                )
-                if (error !== undefined && error !== null) {
-                    handleKvError(error, 'set')
-                }
-            } catch (error) {
-                handleKvError(error, 'set')
-            }
+            await runKvOp('set', (store) =>
+                store.set(fullKey, { accessToken: token.accessToken, expiresAt: token.expiresAt }, { ttl }),
+            )
         },
 
         async delete(key: string): Promise<void> {
             const fullKey = `${prefix}${key}`
             if (l1) await l1.delete(fullKey)
-
-            try {
-                const store = await getStore()
-                const [error] = await store.delete(fullKey)
-                if (error !== undefined && error !== null) {
-                    handleKvError(error, 'delete')
-                }
-            } catch (error) {
-                handleKvError(error, 'delete')
-            }
+            await runKvOp('delete', (store) => store.delete(fullKey))
         },
     }
 }

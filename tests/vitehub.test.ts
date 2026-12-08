@@ -1011,7 +1011,7 @@ describe('ViteHubIgdbQuery.cache()', () => {
 
         const tagged = igdb.query('games').limit(1).cache({ maxAge: 60, name: 'test-tags', tags: tagFn })
         await tagged
-        expect(tagFn).toHaveBeenCalledWith({ endpoint: 'games', query: tagged.build() })
+        expect(tagFn).toHaveBeenCalledWith({ endpoint: 'games', mode: 'query', query: tagged.build() })
         expect(mockCacheState.calls.at(-1)?.tags).toEqual(['igdb:games'])
 
         await igdb
@@ -1080,5 +1080,38 @@ describe('ViteHubIgdbQuery.cache()', () => {
         // @ts-expect-error swr must be a boolean.
         expect(() => query.cache({ maxAge: 60, swr: 'yes' })).toThrow(TypeError)
         expect(() => query.cache({ maxAge: 60, staleMaxAge: -1, staleIfError: 0, swr: false })).not.toThrow()
+    })
+})
+
+describe('ViteHub multiquery, validation, and igdbEnv edge cases', () => {
+    it('supports q.from(ViteHubIgdbQuery) and never re-invokes the multiquery callback on execute()', async () => {
+        let calls = 0
+        const igdb = useIgdb({ emulator: true })
+        const base = igdb.query('games').fields('id', 'name').limit(2)
+        const mq = igdb.multiquery((q) => {
+            calls += 1
+            return {
+                total: q('games').count(),
+                items: q.from(base),
+            }
+        })
+        expect(calls).toBe(1)
+        const [err1, res1] = await mq.execute()
+        const [err2, res2] = await mq.execute()
+        expect(calls).toBe(1)
+        expect(err1).toBeUndefined()
+        expect(err2).toBeUndefined()
+        expect(res1?.total).toBe(15)
+        expect(res1?.items).toHaveLength(2)
+        expect(res2).toEqual(res1)
+    })
+
+    it('validates baseURL, retry, and rateLimit eagerly in useIgdb() and enables emulator env when sources.emulator is passed', () => {
+        expect(() => useIgdb({ baseURL: 'http://evil.example.com' })).toThrow(TypeError)
+        expect(() => useIgdb({ retry: -1 })).toThrow(TypeError)
+        expect(() => useIgdb({ rateLimit: { maxPerSecond: 0 } })).toThrow(TypeError)
+
+        const envMap = igdbEnv({ sources: { emulator: 'CUSTOM_IGDB_EMULATOR' } })
+        expect(envMap.emulator).toBeDefined()
     })
 })
