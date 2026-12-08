@@ -72,6 +72,7 @@ describe('release infrastructure contracts', () => {
         expect(prJob).toContain("startsWith(github.ref, 'refs/heads/release/v')")
         expect(prJob).toContain('contents: write')
         expect(prJob).toContain('pull-requests: write')
+        expect(prJob).toContain('upm lock --min-release-age 0')
         expect(prJob).not.toContain('id-token: write')
 
         const releaseJob = extractJobBlock(release, 'release')

@@ -1,6 +1,12 @@
 name: Setup workspace
 description: Install the pinned Node/upm toolchain and locked development dependencies
 
+inputs:
+    install:
+        description: Whether to run `upm install --frozen-lockfile`
+        required: false
+        default: 'true'
+
 runs:
     using: composite
     steps:
@@ -22,5 +28,6 @@ runs:
               echo "npm_config_cache=$npm_config_cache" >> "$GITHUB_ENV"
         - shell: bash
           run: npm install --global --ignore-scripts upm@1.5.1
-        - shell: bash
+        - if: inputs.install == 'true'
+          shell: bash
           run: upm install --frozen-lockfile
