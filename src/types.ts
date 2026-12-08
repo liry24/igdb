@@ -30,31 +30,17 @@ type FieldTree<E extends Endpoint, T, Many extends boolean> = {
  */
 export type EndpointFields<E extends Endpoint> = FieldTree<E, EndpointMap[E], false>
 
-type ValidatePath<T, Path extends string> = string extends Path
+type ValidatePath<T, Path extends string, AllowWildcard extends boolean = true> = string extends Path
     ? never
     : Path extends '*'
-      ? Path
-      : Path extends `${infer Key}.${infer Tail}`
-        ? Key extends keyof T
-            ? [RelatedEntity<T[Key]>] extends [never]
-                ? never
-                : [ValidatePath<RelatedEntity<T[Key]>, Tail>] extends [never]
-                  ? never
-                  : Path
-            : never
-        : Path extends keyof T
+      ? AllowWildcard extends true
           ? Path
           : never
-
-type ValidateExcludePath<T, Path extends string> = string extends Path
-    ? never
-    : Path extends '*'
-      ? never
       : Path extends `${infer Key}.${infer Tail}`
         ? Key extends keyof T
             ? [RelatedEntity<T[Key]>] extends [never]
                 ? never
-                : [ValidateExcludePath<RelatedEntity<T[Key]>, Tail>] extends [never]
+                : [ValidatePath<RelatedEntity<T[Key]>, Tail, AllowWildcard>] extends [never]
                   ? never
                   : Path
             : never
@@ -64,25 +50,24 @@ type ValidateExcludePath<T, Path extends string> = string extends Path
 
 type IsUnion<T, Whole = T> = T extends Whole ? ([Whole] extends [T] ? false : true) : never
 
-/** Validate the supplied literal paths without enumerating every schema path. */
-export type ValidateFields<E extends Endpoint, Paths extends readonly string[]> =
+type ValidatePathTuple<E extends Endpoint, Paths extends readonly string[], AllowWildcard extends boolean> =
     IsUnion<Paths> extends true
         ? never
         : {
               [Index in keyof Paths]: IsUnion<Paths[Index]> extends true
                   ? never
-                  : ValidatePath<EndpointMap[E], Paths[Index]>
+                  : ValidatePath<EndpointMap[E], Paths[Index], AllowWildcard>
           }
 
+/** Validate the supplied literal paths without enumerating every schema path. */
+export type ValidateFields<E extends Endpoint, Paths extends readonly string[]> = ValidatePathTuple<E, Paths, true>
+
 /** Validate literal field paths passed to `.exclude()` (wildcards such as `'*'` are disallowed). */
-export type ValidateExcludeFields<E extends Endpoint, Paths extends readonly string[]> =
-    IsUnion<Paths> extends true
-        ? never
-        : {
-              [Index in keyof Paths]: IsUnion<Paths[Index]> extends true
-                  ? never
-                  : ValidateExcludePath<EndpointMap[E], Paths[Index]>
-          }
+export type ValidateExcludeFields<E extends Endpoint, Paths extends readonly string[]> = ValidatePathTuple<
+    E,
+    Paths,
+    false
+>
 
 type Head<Path extends string> = Path extends `${infer Key}.${string}` ? Key : Path
 type NestedPaths<Paths extends string, Key extends string> = Paths extends `${Key}.${infer Tail}` ? Tail : never

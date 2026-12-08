@@ -1,24 +1,27 @@
 import type { QueryPlan } from './emulator-bridge.js'
 import { endpoints } from './endpoints.js'
 import { IgdbError } from './errors.js'
+import type { OrderExpr, Predicate } from './expressions.js'
 import {
-    compileOrder,
-    compilePredicate,
-    createFields,
-    escapeString,
-    type OrderExpr,
-    type Predicate,
-} from './expressions.js'
-import { getQuerySnapshot, type IgdbQuery, type QueryState } from './query.js'
+    applyExcludeState,
+    applyFieldsState,
+    applyLimitState,
+    applyOffsetState,
+    applyOrderByState,
+    applySearchState,
+    applyWhereState,
+    buildQueryPlan,
+    serializeCountState,
+    serializeQueryState,
+    type QueryState,
+    type SearchableEndpoint,
+} from './query-state.js'
+import { getQuerySnapshot, type IgdbQuery } from './query.js'
 import type { Endpoint } from './schema.js'
 import type { RequestOptions, Transport } from './transport.js'
 import type { EndpointFields, QueryResult, ValidateExcludeFields, ValidateFields } from './types.js'
 
 const MAX_MULTIQUERY_ENTRIES = 10
-const fieldPathPattern: RegExp = /^(?:\*|[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*(?:\.\*)?)$/
-const excludePathPattern: RegExp = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/
-const searchableEndpoints = ['characters', 'collections', 'games', 'platforms', 'search', 'themes'] as const
-type SearchableEndpoint = (typeof searchableEndpoints)[number]
 
 interface InternalMultiEntry {
     readonly scope: symbol
@@ -54,14 +57,8 @@ export class IgdbCountSubQuery<E extends Endpoint> implements MultiQueryEntry<nu
             mode: 'count',
             endpoint,
             state,
-            buildBody: () => serializeCountBody(state),
-            toPlan: () => ({
-                mode: 'count',
-                endpoint: this.#endpoint,
-                fields: state.fields,
-                where: state.whereAst,
-                search: state.searchRaw,
-            }),
+            buildBody: () => serializeCountState(state),
+            toPlan: () => buildQueryPlan(this.#endpoint, state, 'count'),
         })
     }
 }
@@ -90,18 +87,8 @@ export class IgdbSubQuery<
             mode: 'query',
             endpoint,
             state,
-            buildBody: () => serializeQueryBody(state),
-            toPlan: () => ({
-                mode: 'query',
-                endpoint: this.#endpoint,
-                fields: state.fields,
-                exclude: state.exclude,
-                where: state.whereAst,
-                orderBy: state.orderByAst,
-                search: state.searchRaw,
-                limit: state.limit,
-                offset: state.offset,
-            }),
+            buildBody: () => serializeQueryState(state),
+            toPlan: () => buildQueryPlan(this.#endpoint, state, 'query'),
         })
     }
 
@@ -109,71 +96,67 @@ export class IgdbSubQuery<
     fields<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateFields<E, P>
     ): IgdbSubQuery<E, P[number], Excluded> {
-        if (paths.length === 0 || paths.some((path) => typeof path !== 'string' || !fieldPathPattern.test(path))) {
-            throw new TypeError('fields() requires valid, nonempty IGDB field paths.')
-        }
-        return new IgdbSubQuery<E, P[number], Excluded>(this.#scope, this.#endpoint, {
-            ...this.#state,
-            fields: [...new Set(paths)],
-        })
+        return new IgdbSubQuery<E, P[number], Excluded>(
+            this.#scope,
+            this.#endpoint,
+            applyFieldsState(this.#state, paths),
+        )
     }
 
     /** Exclude specific non-wildcard fields from the sub-query response. */
     exclude<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateExcludeFields<E, P>
     ): IgdbSubQuery<E, Selection, P[number]> {
-        if (paths.length === 0 || paths.some((path) => typeof path !== 'string' || !excludePathPattern.test(path))) {
-            throw new TypeError('exclude() requires valid, nonempty, non-wildcard IGDB field paths.')
-        }
-        return new IgdbSubQuery<E, Selection, P[number]>(this.#scope, this.#endpoint, {
-            ...this.#state,
-            exclude: [...new Set(paths)],
-        })
+        return new IgdbSubQuery<E, Selection, P[number]>(
+            this.#scope,
+            this.#endpoint,
+            applyExcludeState(this.#state, paths),
+        )
     }
 
     /** Replace the filter. Returning `undefined` removes the existing filter. */
     where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): IgdbSubQuery<E, Selection, Excluded> {
-        if (typeof callback !== 'function') throw new TypeError('where() requires a callback.')
-        const compiled = compilePredicate(callback(createFields(this.#endpoint)), this.#endpoint)
-        return this.#with({
-            where: compiled?.text,
-            whereAst: compiled?.ast,
-        })
+        return new IgdbSubQuery<E, Selection, Excluded>(
+            this.#scope,
+            this.#endpoint,
+            applyWhereState(this.#endpoint, this.#state, callback),
+        )
     }
 
     /** Replace the sort with one field expression. */
     orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): IgdbSubQuery<E, Selection, Excluded> {
-        if (typeof callback !== 'function') throw new TypeError('orderBy() requires a callback.')
-        const compiled = compileOrder(callback(createFields(this.#endpoint)), this.#endpoint)
-        return this.#with({
-            orderBy: compiled.text,
-            orderByAst: compiled.ast,
-        })
+        return new IgdbSubQuery<E, Selection, Excluded>(
+            this.#scope,
+            this.#endpoint,
+            applyOrderByState(this.#endpoint, this.#state, callback),
+        )
     }
 
     /** Search by name on an endpoint that supports IGDB search. */
     search(text: [E] extends [SearchableEndpoint] ? string : never): IgdbSubQuery<E, Selection, Excluded> {
-        if (!(searchableEndpoints as readonly Endpoint[]).includes(this.#endpoint)) {
-            throw new TypeError('This IGDB endpoint does not support search().')
-        }
-        if (typeof text !== 'string') throw new TypeError('search() requires a string.')
-        return this.#with({ search: escapeString(text), searchRaw: text })
+        return new IgdbSubQuery<E, Selection, Excluded>(
+            this.#scope,
+            this.#endpoint,
+            applySearchState(this.#endpoint, this.#state, text),
+        )
     }
 
     /** Set the page size, from 1 to 500. */
     limit(count: number): IgdbSubQuery<E, Selection, Excluded> {
-        if (!Number.isSafeInteger(count) || count < 1 || count > 500) {
-            throw new RangeError('limit() must be an integer from 1 to 500.')
-        }
-        return this.#with({ limit: count })
+        return new IgdbSubQuery<E, Selection, Excluded>(
+            this.#scope,
+            this.#endpoint,
+            applyLimitState(this.#state, count),
+        )
     }
 
     /** Set the zero-based page offset. */
     offset(count: number): IgdbSubQuery<E, Selection, Excluded> {
-        if (!Number.isSafeInteger(count) || count < 0) {
-            throw new RangeError('offset() must be a nonnegative safe integer.')
-        }
-        return this.#with({ offset: count })
+        return new IgdbSubQuery<E, Selection, Excluded>(
+            this.#scope,
+            this.#endpoint,
+            applyOffsetState(this.#state, count),
+        )
     }
 
     /** Convert this sub-query into a `/{endpoint}/count` sub-query inside the multiquery batch. */
@@ -182,13 +165,6 @@ export class IgdbSubQuery<
             throw new TypeError('The IGDB search endpoint does not support count().')
         }
         return new IgdbCountSubQuery<E>(this.#scope, this.#endpoint, this.#state)
-    }
-
-    #with(update: Partial<QueryState>): IgdbSubQuery<E, Selection, Excluded> {
-        return new IgdbSubQuery<E, Selection, Excluded>(this.#scope, this.#endpoint, {
-            ...this.#state,
-            ...update,
-        })
     }
 }
 
@@ -200,24 +176,6 @@ export interface MultiqueryBuilder {
     from<E extends Endpoint, Selection extends string, Excluded extends string>(
         query: IgdbQuery<E, Selection, Excluded>,
     ): IgdbSubQuery<E, Selection, Excluded>
-}
-
-function serializeQueryBody(state: QueryState): string {
-    const clauses = [`fields ${state.fields.join(',')};`]
-    if (state.exclude !== undefined && state.exclude.length > 0) clauses.push(`exclude ${state.exclude.join(',')};`)
-    if (state.search !== undefined) clauses.push(`search ${state.search};`)
-    if (state.where !== undefined) clauses.push(`where ${state.where};`)
-    if (state.orderBy !== undefined) clauses.push(`sort ${state.orderBy};`)
-    if (state.limit !== undefined) clauses.push(`limit ${state.limit};`)
-    if (state.offset !== undefined) clauses.push(`offset ${state.offset};`)
-    return clauses.join(' ')
-}
-
-function serializeCountBody(state: QueryState): string {
-    const clauses: string[] = []
-    if (state.search !== undefined) clauses.push(`search ${state.search};`)
-    if (state.where !== undefined) clauses.push(`where ${state.where};`)
-    return clauses.join(' ')
 }
 
 interface CompiledMultiEntry {

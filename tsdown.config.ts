@@ -24,9 +24,20 @@ const baseConfig = {
 export default defineConfig([
     {
         ...baseConfig,
-        entry: ['src/index.ts', 'src/emulator.ts', 'src/images.ts', 'src/tags.ts', 'src/webhooks.ts'],
+        entry: ['src/index.ts', 'src/images.ts', 'src/tags.ts', 'src/webhooks.ts'],
         deps: { onlyBundle: [], onlyImport: [] },
         clean: true,
+    },
+    {
+        // Separate from core so dist/emulator.d.ts references ./index.js instead of emitting a duplicate schema chunk.
+        ...baseConfig,
+        entry: ['src/emulator.ts'],
+        deps: {
+            onlyBundle: [],
+            onlyImport: [],
+            neverBundle: coreNeverBundle,
+        },
+        clean: false,
     },
     {
         ...baseConfig,

@@ -11,7 +11,11 @@ export class IgdbError extends Error {
     /** Retry-After expressed in seconds, including when the server sent an HTTP date. */
     readonly retryAfter: number | undefined
 
-    constructor(code: IgdbErrorCode, phase: IgdbErrorPhase, details: { status?: number; retryAfter?: number } = {}) {
+    constructor(
+        code: IgdbErrorCode,
+        phase: IgdbErrorPhase,
+        details: { status?: number | undefined; retryAfter?: number | undefined } = {},
+    ) {
         const subject = phase === 'auth' ? 'Twitch authentication' : 'IGDB request'
         const messages: Record<IgdbErrorCode, string> = {
             HTTP_ERROR: `${subject} failed with HTTP ${details.status ?? 'error'}.`,

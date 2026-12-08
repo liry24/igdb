@@ -204,12 +204,39 @@ for (const [name, { values, deprecated }] of enums) {
     if (deprecated) output.push('/** @deprecated IGDB is migrating enum fields to related entity tables. */')
     output.push(`export type ${name} = ${values.join(' | ')};`, '')
 }
+output.push(
+    '/** Shared base fields present on standard IGDB v4 entities. */',
+    'export interface EntityBase {',
+    '  id: number;',
+    '  checksum?: string;',
+    '}',
+    '',
+    '/** Shared base fields present on timestamped IGDB v4 entities. */',
+    'export interface TimestampedEntity extends EntityBase {',
+    '  created_at?: number;',
+    '  updated_at?: number;',
+    '}',
+    '',
+)
+const baseFieldNames = new Set(['id', 'checksum'])
+const timestampedFieldNames = new Set(['id', 'checksum', 'created_at', 'updated_at'])
+const hasStandardField = (fields: readonly ProtoField[], name: string, expectedType: string): boolean =>
+    fields.some((field) => field.name === name && !field.deprecated && fieldType(field) === expectedType)
+
 for (const [name, fields] of entities) {
     if (!documentedEntities.has(name)) {
         output.push('/** @remarks Present in the official schema; no documented public endpoint. */')
     }
-    output.push(`export interface ${name} {`)
+    const hasEntityBase = hasStandardField(fields, 'id', 'number') && hasStandardField(fields, 'checksum', 'string')
+    const hasTimestamped =
+        hasEntityBase &&
+        hasStandardField(fields, 'created_at', 'number') &&
+        hasStandardField(fields, 'updated_at', 'number')
+    const baseClause = hasTimestamped ? ' extends TimestampedEntity' : hasEntityBase ? ' extends EntityBase' : ''
+    const omitted = hasTimestamped ? timestampedFieldNames : hasEntityBase ? baseFieldNames : undefined
+    output.push(`export interface ${name}${baseClause} {`)
     for (const field of fields) {
+        if (omitted?.has(field.name)) continue
         if (field.deprecated) output.push('  /** @deprecated Marked deprecated in the official IGDB schema. */')
         output.push(`  ${field.name}${field.name === 'id' ? '' : '?'}: ${fieldType(field)};`)
     }
