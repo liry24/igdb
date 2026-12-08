@@ -20,7 +20,7 @@ const igdb = createIgdbClient({ clientId, clientSecret /* or accessToken */ })
 const games = await igdb.query('games').fields('id', 'name', 'slug', 'cover.image_id').search('Zelda').limit(10)
 ```
 
-Options follow `ofetch` conventions: `timeout` (default `10_000`), `baseURL` (for CORS proxies), `retry`, `retryDelay`, `retryStatusCodes`, plus IGDB-specific `rateLimit` (`true` enforces 4 req/s & 8 concurrent), `fetch`, and `tokenCache` (`createMemoryTokenCache()` or a custom store). On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests. Never expose Twitch credentials in browser code.
+Options follow `ofetch` conventions: `timeout` (default `10_000`), `baseURL` (for CORS proxies), `retry`, `retryDelay`, `retryStatusCodes`, plus IGDB-specific `rateLimit` (`true` enforces 4 req/s & 8 concurrent), `fetch`, and `tokenCache` (`createMemoryTokenCache()` or a custom store). On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests. To acquire a Twitch OAuth2 app access token outside the client (for example in a CLI or auth service that distributes tokens to workers), call `getIgdbAccessToken({ clientId, clientSecret })`. Never expose Twitch credentials in browser code.
 
 ### Emulator
 

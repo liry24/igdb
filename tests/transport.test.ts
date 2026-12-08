@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { IgdbError } from '../src/errors.js'
-import { createIgdbClient } from '../src/index.js'
+import { createIgdbClient, getIgdbAccessToken } from '../src/index.js'
 import {
     createMemoryTokenCache,
     createTransport,
@@ -887,5 +887,53 @@ describe('ofetch-compatible transport options and rateLimit', () => {
             igdb.query('games').execute(),
         ])
         expect(peak).toBeLessThanOrEqual(2)
+    })
+})
+
+describe('getIgdbAccessToken()', () => {
+    it('fetches a Twitch OAuth2 client_credentials token and supports custom tokenURL', async () => {
+        let capturedUrl = ''
+        let capturedBody = ''
+        const token = await getIgdbAccessToken({
+            clientId: 'cid',
+            clientSecret: 'csec',
+            tokenURL: 'https://auth.example.com/oauth2/token/',
+            fetch: async (input, init) => {
+                capturedUrl = typeof input === 'string' ? input : ''
+                capturedBody = init?.body instanceof URLSearchParams ? init.body.toString() : ''
+                return new Response(JSON.stringify({ access_token: 'sample-token', expires_in: 3600 }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            },
+        })
+
+        expect(capturedUrl).toBe('https://auth.example.com/oauth2/token')
+        expect(capturedBody).toBe('client_id=cid&client_secret=csec&grant_type=client_credentials')
+        expect(token.accessToken).toBe('sample-token')
+        expect(token.expiresAt).toBeGreaterThan(Date.now())
+    })
+
+    it('validates credentials and rejects malformed OAuth responses', async () => {
+        await expect(getIgdbAccessToken({ clientId: '', clientSecret: 'csec' })).rejects.toThrow(TypeError)
+        await expect(getIgdbAccessToken({ clientId: 'cid', clientSecret: 'bad\nvalue' })).rejects.toThrow(TypeError)
+        await expect(
+            getIgdbAccessToken({
+                clientId: 'cid',
+                clientSecret: 'csec',
+                tokenURL: 'ftp://auth.example.com/token',
+            }),
+        ).rejects.toThrow(TypeError)
+        await expect(
+            getIgdbAccessToken({
+                clientId: 'cid',
+                clientSecret: 'csec',
+                fetch: async () =>
+                    new Response(JSON.stringify({ access_token: '', expires_in: 0 }), {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                    }),
+            }),
+        ).rejects.toMatchObject({ code: 'INVALID_RESPONSE', phase: 'auth' })
     })
 })

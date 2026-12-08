@@ -34,6 +34,8 @@ export type { IgdbQuery, PaginateOptions } from './query.js'
 export type * from './schema.js'
 export {
     createMemoryTokenCache,
+    getIgdbAccessToken,
+    type GetIgdbAccessTokenOptions,
     type IgdbClientOptions,
     type IgdbRateLimitOptions,
     type IgdbRetryContext,
