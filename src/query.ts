@@ -1,37 +1,24 @@
-import type { OrderAst, PredicateAst, QueryPlan } from './emulator-bridge.js'
 import { IgdbError } from './errors.js'
+import type { OrderExpr, Predicate } from './expressions.js'
 import {
-    compileOrder,
-    compilePredicate,
-    createFields,
-    escapeString,
-    type OrderExpr,
-    type Predicate,
-} from './expressions.js'
+    applyExcludeState,
+    applyFieldsState,
+    applyLimitState,
+    applyOffsetState,
+    applyOrderByState,
+    applySearchState,
+    applyWhereState,
+    buildQueryPlan,
+    serializeCountState,
+    serializeQueryState,
+    type QueryState,
+    type SearchableEndpoint,
+} from './query-state.js'
 import type { Endpoint } from './schema.js'
 import type { RequestOptions, Transport } from './transport.js'
 import type { EndpointFields, QueryResult, ValidateExcludeFields, ValidateFields } from './types.js'
 
-/** @internal */
-export interface QueryState {
-    readonly fields: readonly string[]
-    readonly exclude?: readonly string[] | undefined
-    readonly where?: string | undefined
-    readonly whereAst?: PredicateAst | undefined
-    readonly orderBy?: string | undefined
-    readonly orderByAst?: OrderAst | undefined
-    readonly search?: string | undefined
-    readonly searchRaw?: string | undefined
-    readonly limit?: number | undefined
-    readonly offset?: number | undefined
-}
-
-const fieldPathPattern: RegExp = /^(?:\*|[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*(?:\.\*)?)$/
-const excludePathPattern: RegExp = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/
-
-// Searchable endpoints listed at https://api-docs.igdb.com/, plus Search itself.
-const searchableEndpoints = ['characters', 'collections', 'games', 'platforms', 'search', 'themes'] as const
-type SearchableEndpoint = (typeof searchableEndpoints)[number]
+export type { QueryState } from './query-state.js'
 
 /** Options for `query.paginate()` automatic page iteration. */
 export interface PaginateOptions extends RequestOptions {
@@ -74,13 +61,11 @@ export class IgdbQuery<
     fields<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateFields<E, P>
     ): IgdbQuery<E, P[number], Excluded> {
-        if (paths.length === 0 || paths.some((path) => typeof path !== 'string' || !fieldPathPattern.test(path))) {
-            throw new TypeError('fields() requires valid, nonempty IGDB field paths.')
-        }
-        return new IgdbQuery<E, P[number], Excluded>(this.#endpoint, this.#transport, {
-            ...this.#state,
-            fields: [...new Set(paths)],
-        })
+        return new IgdbQuery<E, P[number], Excluded>(
+            this.#endpoint,
+            this.#transport,
+            applyFieldsState(this.#state, paths),
+        )
     }
 
     /**
@@ -101,13 +86,11 @@ export class IgdbQuery<
     exclude<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateExcludeFields<E, P>
     ): IgdbQuery<E, Selection, P[number]> {
-        if (paths.length === 0 || paths.some((path) => typeof path !== 'string' || !excludePathPattern.test(path))) {
-            throw new TypeError('exclude() requires valid, nonempty, non-wildcard IGDB field paths.')
-        }
-        return new IgdbQuery<E, Selection, P[number]>(this.#endpoint, this.#transport, {
-            ...this.#state,
-            exclude: [...new Set(paths)],
-        })
+        return new IgdbQuery<E, Selection, P[number]>(
+            this.#endpoint,
+            this.#transport,
+            applyExcludeState(this.#state, paths),
+        )
     }
 
     /**
@@ -123,12 +106,11 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#filters
      */
     where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): IgdbQuery<E, Selection, Excluded> {
-        if (typeof callback !== 'function') throw new TypeError('where() requires a callback.')
-        const compiled = compilePredicate(callback(createFields(this.#endpoint)), this.#endpoint)
-        return this.#with({
-            where: compiled?.text,
-            whereAst: compiled?.ast,
-        })
+        return new IgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            this.#transport,
+            applyWhereState(this.#endpoint, this.#state, callback),
+        )
     }
 
     /**
@@ -144,12 +126,11 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#sorting
      */
     orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): IgdbQuery<E, Selection, Excluded> {
-        if (typeof callback !== 'function') throw new TypeError('orderBy() requires a callback.')
-        const compiled = compileOrder(callback(createFields(this.#endpoint)), this.#endpoint)
-        return this.#with({
-            orderBy: compiled.text,
-            orderByAst: compiled.ast,
-        })
+        return new IgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            this.#transport,
+            applyOrderByState(this.#endpoint, this.#state, callback),
+        )
     }
 
     /**
@@ -165,11 +146,11 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#search-1
      */
     search(text: [E] extends [SearchableEndpoint] ? string : never): IgdbQuery<E, Selection, Excluded> {
-        if (!(searchableEndpoints as readonly Endpoint[]).includes(this.#endpoint)) {
-            throw new TypeError('This IGDB endpoint does not support search().')
-        }
-        if (typeof text !== 'string') throw new TypeError('search() requires a string.')
-        return this.#with({ search: escapeString(text), searchRaw: text })
+        return new IgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            this.#transport,
+            applySearchState(this.#endpoint, this.#state, text),
+        )
     }
 
     /**
@@ -181,10 +162,11 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#pagination
      */
     limit(count: number): IgdbQuery<E, Selection, Excluded> {
-        if (!Number.isSafeInteger(count) || count < 1 || count > 500) {
-            throw new RangeError('limit() must be an integer from 1 to 500.')
-        }
-        return this.#with({ limit: count })
+        return new IgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            this.#transport,
+            applyLimitState(this.#state, count),
+        )
     }
 
     /**
@@ -196,10 +178,11 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#pagination
      */
     offset(count: number): IgdbQuery<E, Selection, Excluded> {
-        if (!Number.isSafeInteger(count) || count < 0) {
-            throw new RangeError('offset() must be a nonnegative safe integer.')
-        }
-        return this.#with({ offset: count })
+        return new IgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            this.#transport,
+            applyOffsetState(this.#state, count),
+        )
     }
 
     /**
@@ -209,15 +192,7 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#apicalypse-1
      */
     build(): string {
-        const { fields, exclude, where, orderBy, search, limit, offset } = this.#state
-        const clauses = [`fields ${fields.join(',')};`]
-        if (exclude !== undefined && exclude.length > 0) clauses.push(`exclude ${exclude.join(',')};`)
-        if (search !== undefined) clauses.push(`search ${search};`)
-        if (where !== undefined) clauses.push(`where ${where};`)
-        if (orderBy !== undefined) clauses.push(`sort ${orderBy};`)
-        if (limit !== undefined) clauses.push(`limit ${limit};`)
-        if (offset !== undefined) clauses.push(`offset ${offset};`)
-        return clauses.join(' ')
+        return serializeQueryState(this.#state)
     }
 
     /**
@@ -233,11 +208,7 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#examples
      */
     buildCount(): string {
-        const { where, search } = this.#state
-        const clauses: string[] = []
-        if (search !== undefined) clauses.push(`search ${search};`)
-        if (where !== undefined) clauses.push(`where ${where};`)
-        return clauses.join(' ')
+        return serializeCountState(this.#state)
     }
 
     /**
@@ -257,13 +228,7 @@ export class IgdbQuery<
         if (this.#endpoint === 'search') {
             throw new TypeError('The IGDB search endpoint does not support count().')
         }
-        const plan: QueryPlan = {
-            mode: 'count',
-            endpoint: this.#endpoint,
-            fields: this.#state.fields,
-            where: this.#state.whereAst,
-            search: this.#state.searchRaw,
-        }
+        const plan = buildQueryPlan(this.#endpoint, this.#state, 'count')
         const result = await this.#transport.request(`${this.#endpoint}/count`, this.buildCount(), options, plan)
         if (typeof result !== 'object' || result === null || Array.isArray(result) || !Object.hasOwn(result, 'count')) {
             throw new IgdbError('INVALID_RESPONSE', 'request')
@@ -284,16 +249,7 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#requests
      */
     async execute(options?: RequestOptions): Promise<QueryResult<E, Selection, Excluded>[]> {
-        const plan: QueryPlan = {
-            endpoint: this.#endpoint,
-            fields: this.#state.fields,
-            exclude: this.#state.exclude,
-            where: this.#state.whereAst,
-            orderBy: this.#state.orderByAst,
-            search: this.#state.searchRaw,
-            limit: this.#state.limit,
-            offset: this.#state.offset,
-        }
+        const plan = buildQueryPlan(this.#endpoint, this.#state)
         const result = await this.#transport.request(this.#endpoint, this.build(), options, plan)
         if (
             !Array.isArray(result) ||
@@ -370,13 +326,6 @@ export class IgdbQuery<
         onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
     ): Promise<TResult1 | TResult2> {
         return this.execute().then(onFulfilled, onRejected)
-    }
-
-    #with(update: Partial<QueryState>): IgdbQuery<E, Selection, Excluded> {
-        return new IgdbQuery<E, Selection, Excluded>(this.#endpoint, this.#transport, {
-            ...this.#state,
-            ...update,
-        })
     }
 }
 

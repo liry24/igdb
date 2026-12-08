@@ -1,8 +1,7 @@
-import type { EmulatorExecutor, IgdbEmulator, OrderAst, PredicateAst, QueryPlan, Scalar } from './emulator-bridge.js'
-import type { Cover, Endpoint, EndpointMap, Game, Platform } from './schema.js'
-import type { RequestOptions } from './transport.js'
+import type { EmulatorExecutor, OrderAst, PredicateAst, QueryPlan, Scalar } from './emulator-bridge.js'
+import type { Cover, Endpoint, EndpointMap, Game, IgdbEmulator, Platform, RequestOptions } from './index.js'
 
-export type { IgdbEmulator } from './emulator-bridge.js'
+export type { IgdbEmulator } from './index.js'
 
 const EMULATOR_TRANSPORT: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/emulator-transport')
 

@@ -42,49 +42,40 @@ export interface IgdbRateLimitOptions {
     readonly maxConcurrent?: number | undefined
 }
 
+interface IgdbHttpTransportOptions {
+    /** Base URL for IGDB v4 requests (for example a CORS proxy). Default: `'https://api.igdb.com/v4'`. */
+    baseURL?: string | undefined
+    /** Maximum retry attempts for transient failures. Default: `false`. */
+    retry?: number | false | undefined
+    /** Delay between retries in milliseconds, or a function computing it. Default: `0`. */
+    retryDelay?: number | ((context: IgdbRetryContext) => number) | undefined
+    /** HTTP status codes eligible for retry. Default: `[408, 409, 425, 429, 500, 502, 503, 504]`. */
+    retryStatusCodes?: readonly number[] | undefined
+    /** Opt-in client-side rate limiter (`true` uses IGDB's 4 req/s & 8 concurrent limits). Default: `false`. */
+    rateLimit?: boolean | IgdbRateLimitOptions | undefined
+    fetch?: typeof globalThis.fetch | undefined
+    emulator?: never
+}
+
 export type IgdbClientOptions = {
     /** Total request timeout in milliseconds, including authentication and retries. Default: `10_000`. */
-    timeout?: number
+    timeout?: number | undefined
 } & (
-    | {
+    | (IgdbHttpTransportOptions & {
           clientId: string
           accessToken: string
           clientSecret?: never
           tokenCache?: never
           dedupeAuth?: never
-          /** Base URL for IGDB v4 requests (for example a CORS proxy). Default: `'https://api.igdb.com/v4'`. */
-          baseURL?: string
-          /** Maximum retry attempts for transient failures. Default: `false`. */
-          retry?: number | false
-          /** Delay between retries in milliseconds, or a function computing it. Default: `0`. */
-          retryDelay?: number | ((context: IgdbRetryContext) => number)
-          /** HTTP status codes eligible for retry. Default: `[408, 409, 425, 429, 500, 502, 503, 504]`. */
-          retryStatusCodes?: readonly number[]
-          /** Opt-in client-side rate limiter (`true` uses IGDB's 4 req/s & 8 concurrent limits). Default: `false`. */
-          rateLimit?: boolean | IgdbRateLimitOptions
-          fetch?: typeof globalThis.fetch
-          emulator?: never
-      }
-    | {
+      })
+    | (IgdbHttpTransportOptions & {
           clientId: string
           clientSecret: string
           accessToken?: never
-          tokenCache?: IgdbTokenCache
+          tokenCache?: IgdbTokenCache | undefined
           /** Share in-flight authentication within this client. On Workers, opt in only for a request-scoped client. */
-          dedupeAuth?: boolean
-          /** Base URL for IGDB v4 requests (for example a CORS proxy). Default: `'https://api.igdb.com/v4'`. */
-          baseURL?: string
-          /** Maximum retry attempts for transient failures. Default: `false`. */
-          retry?: number | false
-          /** Delay between retries in milliseconds, or a function computing it. Default: `0`. */
-          retryDelay?: number | ((context: IgdbRetryContext) => number)
-          /** HTTP status codes eligible for retry. Default: `[408, 409, 425, 429, 500, 502, 503, 504]`. */
-          retryStatusCodes?: readonly number[]
-          /** Opt-in client-side rate limiter (`true` uses IGDB's 4 req/s & 8 concurrent limits). Default: `false`. */
-          rateLimit?: boolean | IgdbRateLimitOptions
-          fetch?: typeof globalThis.fetch
-          emulator?: never
-      }
+          dedupeAuth?: boolean | undefined
+      })
     | {
           /**
            * In-memory IGDB emulator adapter from `@liry24/igdb/emulator`.
@@ -107,15 +98,15 @@ export type IgdbClientOptions = {
 
 export interface RequestOptions {
     /** AbortSignal to cancel the request. */
-    signal?: AbortSignal
+    signal?: AbortSignal | undefined
     /** Per-request timeout in milliseconds. */
-    timeout?: number
+    timeout?: number | undefined
     /** Per-request retry count override. */
-    retry?: number | false
+    retry?: number | false | undefined
     /** Per-request retry delay override in milliseconds. */
-    retryDelay?: number | ((context: IgdbRetryContext) => number)
+    retryDelay?: number | ((context: IgdbRetryContext) => number) | undefined
     /** Per-request retry status code list override. */
-    retryStatusCodes?: readonly number[]
+    retryStatusCodes?: readonly number[] | undefined
 }
 
 /** @internal */

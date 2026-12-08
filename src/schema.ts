@@ -199,8 +199,19 @@ export type PopularitySourcePopularitySourceEnum = 0 | 121
 
 export type TestDummyEnumTestEnum = 0 | 1 | 2
 
-export interface AgeRating {
+/** Shared base fields present on standard IGDB v4 entities. */
+export interface EntityBase {
     id: number
+    checksum?: string
+}
+
+/** Shared base fields present on timestamped IGDB v4 entities. */
+export interface TimestampedEntity extends EntityBase {
+    created_at?: number
+    updated_at?: number
+}
+
+export interface AgeRating extends EntityBase {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: AgeRatingCategoryEnum
     /** @deprecated Marked deprecated in the official IGDB schema. */
@@ -209,76 +220,52 @@ export interface AgeRating {
     rating?: AgeRatingRatingEnum
     rating_cover_url?: string
     synopsis?: string
-    checksum?: string
     organization?: number | AgeRatingOrganization
     rating_category?: number | AgeRatingCategory
     rating_content_descriptions?: number[] | AgeRatingContentDescriptionV2[]
 }
 
-export interface AgeRatingCategory {
-    id: number
+export interface AgeRatingCategory extends TimestampedEntity {
     rating?: string
     organization?: number | AgeRatingOrganization
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface AgeRatingContentDescription {
-    id: number
+export interface AgeRatingContentDescription extends EntityBase {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: AgeRatingContentDescriptionCategoryEnum
     description?: string
-    checksum?: string
 }
 
-export interface AgeRatingContentDescriptionType {
-    id: number
+export interface AgeRatingContentDescriptionType extends TimestampedEntity {
     slug?: string
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface AgeRatingContentDescriptionV2 {
-    id: number
+export interface AgeRatingContentDescriptionV2 extends TimestampedEntity {
     description?: string
     organization?: number | AgeRatingOrganization
-    created_at?: number
-    updated_at?: number
-    checksum?: string
     description_type?: number | AgeRatingContentDescriptionType
 }
 
-export interface AgeRatingOrganization {
-    id: number
+export interface AgeRatingOrganization extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface AlternativeName {
-    id: number
+export interface AlternativeName extends EntityBase {
     comment?: string
     game?: number | Game
     name?: string
-    checksum?: string
 }
 
-export interface Executable {
-    id: number
+export interface Executable extends EntityBase {
     game?: number | Game
     name?: string
     store?: string
     platform?: number | Platform
     file_path?: string
-    checksum?: string
 }
 
-export interface Artwork {
-    id: number
+export interface Artwork extends EntityBase {
     alpha_channel?: boolean
     animated?: boolean
     game?: number | Game
@@ -286,26 +273,19 @@ export interface Artwork {
     image_id?: string
     url?: string
     width?: number
-    checksum?: string
     /** @deprecated Marked deprecated in the official IGDB schema. */
     artwork_type?: number | ArtworkType
     image_type?: number | ImageType
 }
 
-export interface ArtworkType {
-    id: number
+export interface ArtworkType extends TimestampedEntity {
     slug?: string
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Character {
-    id: number
+export interface Character extends TimestampedEntity {
     akas?: string[]
     country_name?: string
-    created_at?: number
     description?: string
     games?: number[] | Game[]
     /** @deprecated Marked deprecated in the official IGDB schema. */
@@ -315,112 +295,74 @@ export interface Character {
     slug?: string
     /** @deprecated Marked deprecated in the official IGDB schema. */
     species?: CharacterSpeciesEnum
-    updated_at?: number
     url?: string
-    checksum?: string
     character_gender?: number | CharacterGender
     character_species?: number | CharacterSpecie
 }
 
-export interface CharacterGender {
-    id: number
+export interface CharacterGender extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface CharacterMugShot {
-    id: number
+export interface CharacterMugShot extends EntityBase {
     alpha_channel?: boolean
     animated?: boolean
     height?: number
     image_id?: string
     url?: string
     width?: number
-    checksum?: string
 }
 
-export interface CharacterSpecie {
-    id: number
+export interface CharacterSpecie extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Collection {
-    id: number
-    created_at?: number
+export interface Collection extends TimestampedEntity {
     games?: number[] | Game[]
     name?: string
     slug?: string
-    updated_at?: number
     url?: string
-    checksum?: string
     type?: number | CollectionType
     as_parent_relations?: number[] | CollectionRelation[]
     as_child_relations?: number[] | CollectionRelation[]
 }
 
-export interface CollectionMembership {
-    id: number
+export interface CollectionMembership extends TimestampedEntity {
     game?: number | Game
     collection?: number | Collection
     type?: number | CollectionMembershipType
-    updated_at?: number
-    created_at?: number
-    checksum?: string
 }
 
-export interface CollectionMembershipType {
-    id: number
+export interface CollectionMembershipType extends TimestampedEntity {
     name?: string
     description?: string
     allowed_collection_type?: number | CollectionType
-    updated_at?: number
-    created_at?: number
-    checksum?: string
 }
 
-export interface CollectionRelation {
-    id: number
+export interface CollectionRelation extends TimestampedEntity {
     child_collection?: number | Collection
     parent_collection?: number | Collection
     type?: number | CollectionRelationType
-    updated_at?: number
-    created_at?: number
-    checksum?: string
 }
 
-export interface CollectionRelationType {
-    id: number
+export interface CollectionRelationType extends TimestampedEntity {
     name?: string
     description?: string
     allowed_child_type?: number | CollectionType
     allowed_parent_type?: number | CollectionType
-    updated_at?: number
-    created_at?: number
-    checksum?: string
 }
 
-export interface CollectionType {
-    id: number
+export interface CollectionType extends TimestampedEntity {
     name?: string
     description?: string
-    updated_at?: number
-    created_at?: number
-    checksum?: string
 }
 
-export interface Company {
-    id: number
+export interface Company extends TimestampedEntity {
     change_date?: number
     /** @deprecated Marked deprecated in the official IGDB schema. */
     change_date_category?: DateFormatChangeDateCategoryEnum
     changed_company_id?: number | Company
     country?: number
-    created_at?: number
     description?: string
     developed?: number[] | Game[]
     logo?: number | CompanyLogo
@@ -431,10 +373,8 @@ export interface Company {
     start_date?: number
     /** @deprecated Marked deprecated in the official IGDB schema. */
     start_date_category?: DateFormatChangeDateCategoryEnum
-    updated_at?: number
     url?: string
     websites?: number[] | CompanyWebsite[]
-    checksum?: string
     status?: number | CompanyStatus
     start_date_format?: number | DateFormat
     change_date_format?: number | DateFormat
@@ -442,83 +382,54 @@ export interface Company {
     company_type_histories?: number[] | CompanyTypeHistory[]
 }
 
-export interface CompanyLogo {
-    id: number
+export interface CompanyLogo extends EntityBase {
     alpha_channel?: boolean
     animated?: boolean
     height?: number
     image_id?: string
     url?: string
     width?: number
-    checksum?: string
 }
 
-export interface CompanySize {
-    id: number
+export interface CompanySize extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface CompanyStatus {
-    id: number
+export interface CompanyStatus extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface CompanyType {
-    id: number
+export interface CompanyType extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface CompanyTypeHistory {
-    id: number
+export interface CompanyTypeHistory extends TimestampedEntity {
     company?: number | Company
     company_type?: number | CompanyType
     parent_company?: number | Company
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface CompanyWebsite {
-    id: number
+export interface CompanyWebsite extends EntityBase {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: WebsiteCategoryEnum
     trusted?: boolean
     url?: string
-    checksum?: string
     type?: number | WebsiteType
 }
 
 /** @remarks Present in the official schema; no documented public endpoint. */
-export interface ContentSafetyRating {
-    id: number
+export interface ContentSafetyRating extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
 /** @remarks Present in the official schema; no documented public endpoint. */
-export interface ContentSafetyRatingDimension {
-    id: number
+export interface ContentSafetyRatingDimension extends TimestampedEntity {
     content_safety_rating?: number | ContentSafetyRating
     value?: number
     description?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Cover {
-    id: number
+export interface Cover extends EntityBase {
     alpha_channel?: boolean
     animated?: boolean
     game?: number | Game
@@ -526,30 +437,20 @@ export interface Cover {
     image_id?: string
     url?: string
     width?: number
-    checksum?: string
     game_localization?: number | GameLocalization
     image_type?: number | ImageType
 }
 
-export interface DateFormat {
-    id: number
+export interface DateFormat extends TimestampedEntity {
     format?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface EntityType {
-    id: number
+export interface EntityType extends TimestampedEntity {
     name?: string
     description?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Event {
-    id: number
+export interface Event extends TimestampedEntity {
     name?: string
     description?: string
     slug?: string
@@ -561,13 +462,9 @@ export interface Event {
     games?: number[] | Game[]
     videos?: number[] | GameVideo[]
     event_networks?: number[] | EventNetwork[]
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface EventLogo {
-    id: number
+export interface EventLogo extends TimestampedEntity {
     event?: number | Event
     alpha_channel?: boolean
     animated?: boolean
@@ -575,62 +472,42 @@ export interface EventLogo {
     image_id?: string
     url?: string
     width?: number
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface EventNetwork {
-    id: number
+export interface EventNetwork extends TimestampedEntity {
     event?: number | Event
     url?: string
     network_type?: number | NetworkType
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface ExternalGame {
-    id: number
+export interface ExternalGame extends TimestampedEntity {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: ExternalGameCategoryEnum
-    created_at?: number
     game?: number | Game
     name?: string
     uid?: string
-    updated_at?: number
     url?: string
     year?: number
     /** @deprecated Marked deprecated in the official IGDB schema. */
     media?: ExternalGameMediaEnum
     platform?: number | Platform
     countries?: number[]
-    checksum?: string
     external_game_source?: number | ExternalGameSource
     game_release_format?: number | GameReleaseFormat
 }
 
-export interface ExternalGameSource {
-    id: number
+export interface ExternalGameSource extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Franchise {
-    id: number
-    created_at?: number
+export interface Franchise extends TimestampedEntity {
     games?: number[] | Game[]
     name?: string
     slug?: string
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface Game {
-    id: number
+export interface Game extends TimestampedEntity {
     age_ratings?: number[] | AgeRating[]
     aggregated_rating?: number
     aggregated_rating_count?: number
@@ -642,7 +519,6 @@ export interface Game {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     collection?: number | Collection
     cover?: number | Cover
-    created_at?: number
     dlcs?: number[] | Game[]
     expansions?: number[] | Game[]
     external_games?: number[] | ExternalGame[]
@@ -677,13 +553,11 @@ export interface Game {
     themes?: number[] | Theme[]
     total_rating?: number
     total_rating_count?: number
-    updated_at?: number
     url?: string
     version_parent?: number | Game
     version_title?: string
     videos?: number[] | GameVideo[]
     websites?: number[] | Website[]
-    checksum?: string
     remakes?: number[] | Game[]
     remasters?: number[] | Game[]
     expanded_games?: number[] | Game[]
@@ -698,207 +572,134 @@ export interface Game {
 }
 
 /** @remarks Present in the official schema; no documented public endpoint. */
-export interface GameContentSafetyRating {
-    id: number
+export interface GameContentSafetyRating extends TimestampedEntity {
     game?: number | Game
     content_safety_rating_dimension?: number | ContentSafetyRatingDimension
     content_safety_rating?: number | ContentSafetyRating
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface GameEngine {
-    id: number
+export interface GameEngine extends TimestampedEntity {
     companies?: number[] | Company[]
-    created_at?: number
     description?: string
     logo?: number | GameEngineLogo
     name?: string
     platforms?: number[] | Platform[]
     slug?: string
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface GameEngineLogo {
-    id: number
+export interface GameEngineLogo extends EntityBase {
     alpha_channel?: boolean
     animated?: boolean
     height?: number
     image_id?: string
     url?: string
     width?: number
-    checksum?: string
 }
 
-export interface GameLocalization {
-    id: number
+export interface GameLocalization extends TimestampedEntity {
     name?: string
     cover?: number | Cover
     game?: number | Game
     region?: number | Region
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface GameMode {
-    id: number
-    created_at?: number
+export interface GameMode extends TimestampedEntity {
     name?: string
     slug?: string
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface GameReleaseFormat {
-    id: number
+export interface GameReleaseFormat extends TimestampedEntity {
     format?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface GameStatus {
-    id: number
+export interface GameStatus extends TimestampedEntity {
     status?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface GameTimeToBeat {
-    id: number
+export interface GameTimeToBeat extends TimestampedEntity {
     game_id?: number
     hastily?: number
     normally?: number
     completely?: number
     count?: number
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface GameType {
-    id: number
+export interface GameType extends TimestampedEntity {
     type?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface GameVersion {
-    id: number
-    created_at?: number
+export interface GameVersion extends TimestampedEntity {
     features?: number[] | GameVersionFeature[]
     game?: number | Game
     games?: number[] | Game[]
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface GameVersionFeature {
-    id: number
+export interface GameVersionFeature extends EntityBase {
     category?: GameVersionFeatureCategoryEnum
     description?: string
     position?: number
     title?: string
     values?: number[] | GameVersionFeatureValue[]
-    checksum?: string
 }
 
-export interface GameVersionFeatureValue {
-    id: number
+export interface GameVersionFeatureValue extends EntityBase {
     game?: number | Game
     game_feature?: number | GameVersionFeature
     included_feature?: GameVersionFeatureValueIncludedFeatureEnum
     note?: string
-    checksum?: string
 }
 
-export interface GameVideo {
-    id: number
+export interface GameVideo extends EntityBase {
     game?: number | Game
     name?: string
     video_id?: string
-    checksum?: string
 }
 
-export interface Genre {
-    id: number
-    created_at?: number
+export interface Genre extends TimestampedEntity {
     name?: string
     slug?: string
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface ImageType {
-    id: number
+export interface ImageType extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface InvolvedCompany {
-    id: number
+export interface InvolvedCompany extends TimestampedEntity {
     company?: number | Company
-    created_at?: number
     developer?: boolean
     game?: number | Game
     porting?: boolean
     publisher?: boolean
     supporting?: boolean
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Keyword {
-    id: number
-    created_at?: number
+export interface Keyword extends TimestampedEntity {
     name?: string
     slug?: string
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface Language {
-    id: number
+export interface Language extends TimestampedEntity {
     name?: string
     native_name?: string
     locale?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface LanguageSupport {
-    id: number
+export interface LanguageSupport extends TimestampedEntity {
     game?: number | Game
     language?: number | Language
     language_support_type?: number | LanguageSupportType
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface LanguageSupportType {
-    id: number
+export interface LanguageSupportType extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Logo {
-    id: number
+export interface Logo extends EntityBase {
     alpha_channel?: boolean
     animated?: boolean
     game?: number | Game
@@ -906,12 +707,10 @@ export interface Logo {
     image_id?: string
     url?: string
     width?: number
-    checksum?: string
     image_type?: number | ImageType
 }
 
-export interface MultiplayerMode {
-    id: number
+export interface MultiplayerMode extends EntityBase {
     campaigncoop?: boolean
     dropin?: boolean
     game?: number | Game
@@ -925,67 +724,49 @@ export interface MultiplayerMode {
     platform?: number | Platform
     splitscreen?: boolean
     splitscreenonline?: boolean
-    checksum?: string
 }
 
-export interface NetworkType {
-    id: number
+export interface NetworkType extends TimestampedEntity {
     name?: string
     event_networks?: number[] | EventNetwork[]
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Platform {
-    id: number
+export interface Platform extends TimestampedEntity {
     abbreviation?: string
     alternative_name?: string
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: PlatformCategoryEnum
-    created_at?: number
     generation?: number
     name?: string
     platform_logo?: number | PlatformLogo
     platform_family?: number | PlatformFamily
     slug?: string
     summary?: string
-    updated_at?: number
     url?: string
     versions?: number[] | PlatformVersion[]
     websites?: number[] | PlatformWebsite[]
-    checksum?: string
     platform_type?: number | PlatformType
 }
 
-export interface PlatformFamily {
-    id: number
+export interface PlatformFamily extends EntityBase {
     name?: string
     slug?: string
-    checksum?: string
 }
 
-export interface PlatformLogo {
-    id: number
+export interface PlatformLogo extends EntityBase {
     alpha_channel?: boolean
     animated?: boolean
     height?: number
     image_id?: string
     url?: string
     width?: number
-    checksum?: string
 }
 
-export interface PlatformType {
-    id: number
+export interface PlatformType extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface PlatformVersion {
-    id: number
+export interface PlatformVersion extends EntityBase {
     companies?: number[] | PlatformVersionCompany[]
     connectivity?: string
     cpu?: string
@@ -1004,96 +785,69 @@ export interface PlatformVersion {
     storage?: string
     summary?: string
     url?: string
-    checksum?: string
 }
 
-export interface PlatformVersionCompany {
-    id: number
+export interface PlatformVersionCompany extends EntityBase {
     comment?: string
     company?: number | Company
     developer?: boolean
     manufacturer?: boolean
-    checksum?: string
 }
 
-export interface PlatformVersionReleaseDate {
-    id: number
+export interface PlatformVersionReleaseDate extends TimestampedEntity {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: DateFormatChangeDateCategoryEnum
-    created_at?: number
     date?: number
     human?: string
     m?: number
     platform_version?: number | PlatformVersion
     /** @deprecated Marked deprecated in the official IGDB schema. */
     region?: RegionRegionEnum
-    updated_at?: number
     y?: number
-    checksum?: string
     date_format?: number | DateFormat
     release_region?: number | ReleaseDateRegion
 }
 
-export interface PlatformWebsite {
-    id: number
+export interface PlatformWebsite extends EntityBase {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: WebsiteCategoryEnum
     trusted?: boolean
     url?: string
-    checksum?: string
     type?: number | WebsiteType
 }
 
-export interface PlayerPerspective {
-    id: number
-    created_at?: number
+export interface PlayerPerspective extends TimestampedEntity {
     name?: string
     slug?: string
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface PopularityPrimitive {
-    id: number
+export interface PopularityPrimitive extends TimestampedEntity {
     game_id?: number
     popularity_type?: number | PopularityType
     /** @deprecated Marked deprecated in the official IGDB schema. */
     popularity_source?: PopularitySourcePopularitySourceEnum
     value?: number
     calculated_at?: number
-    created_at?: number
-    updated_at?: number
-    checksum?: string
     external_popularity_source?: number | ExternalGameSource
 }
 
-export interface PopularityType {
-    id: number
+export interface PopularityType extends TimestampedEntity {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     popularity_source?: PopularitySourcePopularitySourceEnum
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
     external_popularity_source?: number | ExternalGameSource
 }
 
-export interface Region {
-    id: number
+export interface Region extends TimestampedEntity {
     name?: string
     category?: string
     identifier?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface ReleaseDate {
-    id: number
+export interface ReleaseDate extends TimestampedEntity {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: DateFormatChangeDateCategoryEnum
-    created_at?: number
     date?: number
     game?: number | Game
     human?: string
@@ -1101,53 +855,34 @@ export interface ReleaseDate {
     platform?: number | Platform
     /** @deprecated Marked deprecated in the official IGDB schema. */
     region?: RegionRegionEnum
-    updated_at?: number
     y?: number
-    checksum?: string
     status?: number | ReleaseDateStatus
     date_format?: number | DateFormat
     release_region?: number | ReleaseDateRegion
     d?: number
 }
 
-export interface ReleaseDateRegion {
-    id: number
+export interface ReleaseDateRegion extends TimestampedEntity {
     region?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface ReleaseDateStatus {
-    id: number
+export interface ReleaseDateStatus extends TimestampedEntity {
     name?: string
     description?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Report {
-    id: number
+export interface Report extends TimestampedEntity {
     source_item_id?: number
     target_item_id?: number
     report_type?: number | ReportType
     entity_type?: number | EntityType
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface ReportType {
-    id: number
+export interface ReportType extends TimestampedEntity {
     name?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
-export interface Screenshot {
-    id: number
+export interface Screenshot extends EntityBase {
     alpha_channel?: boolean
     animated?: boolean
     game?: number | Game
@@ -1155,11 +890,9 @@ export interface Screenshot {
     image_id?: string
     url?: string
     width?: number
-    checksum?: string
 }
 
-export interface Search {
-    id: number
+export interface Search extends EntityBase {
     alternative_name?: string
     character?: number | Character
     collection?: number | Collection
@@ -1171,14 +904,11 @@ export interface Search {
     published_at?: number
     test_dummy?: number | TestDummy
     theme?: number | Theme
-    checksum?: string
 }
 
 /** @remarks Present in the official schema; no documented public endpoint. */
-export interface TestDummy {
-    id: number
+export interface TestDummy extends TimestampedEntity {
     bool_value?: boolean
-    created_at?: number
     enum_test?: TestDummyEnumTestEnum
     float_value?: number
     game?: number | Game
@@ -1191,38 +921,26 @@ export interface TestDummy {
     string_array?: string[]
     test_dummies?: number[] | TestDummy[]
     test_dummy?: number | TestDummy
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface Theme {
-    id: number
-    created_at?: number
+export interface Theme extends TimestampedEntity {
     name?: string
     slug?: string
-    updated_at?: number
     url?: string
-    checksum?: string
 }
 
-export interface Website {
-    id: number
+export interface Website extends EntityBase {
     /** @deprecated Marked deprecated in the official IGDB schema. */
     category?: WebsiteCategoryEnum
     game?: number | Game
     trusted?: boolean
     url?: string
-    checksum?: string
     type?: number | WebsiteType
 }
 
-export interface WebsiteType {
-    id: number
+export interface WebsiteType extends TimestampedEntity {
     type?: string
-    created_at?: number
-    updated_at?: number
-    checksum?: string
 }
 
 /** Officially documented IGDB v4 endpoints and their JSON entity types. */
