@@ -3,7 +3,14 @@ import { describe, expect, it } from 'vitest'
 import {
     and,
     arrayContains,
+    arrayEquals,
+    arrayNotContains,
+    arrayNotOverlaps,
     arrayOverlaps,
+    contains,
+    endsWith,
+    ieq,
+    startsWith,
     asc,
     createFields,
     desc,
@@ -161,5 +168,28 @@ describe('typed APICalypse expressions', () => {
         expect(Reflect.get(games, 'then')).toBeUndefined()
         expect(() => Reflect.get(games, 'id; limit 500')).toThrow(TypeError)
         expect(games.cover.image_id).toBe(games.cover.image_id)
+    })
+
+    it('serializes string wildcards, case-insensitive matches, and array set/negation operators', () => {
+        expect(serializePredicate(ieq(games.name, 'Zelda'), 'games')).toBe('name ~ "Zelda"')
+        expect(serializePredicate(startsWith(games.name, 'Super'), 'games')).toBe('name = "Super"*')
+        expect(serializePredicate(startsWith(games.name, 'super', { caseSensitive: false }), 'games')).toBe(
+            'name ~ "super"*',
+        )
+        expect(serializePredicate(endsWith(games.name, 'World'), 'games')).toBe('name = *"World"')
+        expect(serializePredicate(endsWith(games.name, 'world', { caseSensitive: false }), 'games')).toBe(
+            'name ~ *"world"',
+        )
+        expect(serializePredicate(contains(games.name, 'Mario'), 'games')).toBe('name = *"Mario"*')
+        expect(serializePredicate(contains(games.name, 'mario', { caseSensitive: false }), 'games')).toBe(
+            'name ~ *"mario"*',
+        )
+        expect(serializePredicate(arrayEquals(games.platforms, [48]), 'games')).toBe('platforms = {48}')
+        expect(serializePredicate(arrayNotContains(games.platforms, [6, 48]), 'games')).toBe('platforms != [6,48]')
+        expect(serializePredicate(arrayNotOverlaps(games.themes, [42]), 'games')).toBe('themes != (42)')
+
+        expect(() => arrayEquals(games.platforms, [])).toThrow(RangeError)
+        expect(() => arrayNotContains(games.platforms, [])).toThrow(RangeError)
+        expect(() => arrayNotOverlaps(games.themes, [])).toThrow(RangeError)
     })
 })

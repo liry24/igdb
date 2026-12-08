@@ -15,7 +15,21 @@ export type PredicateAst =
           readonly children: readonly PredicateAst[]
       }
     | {
-          readonly kind: 'in' | 'notIn' | 'arrayContains' | 'arrayOverlaps'
+          readonly kind: 'stringMatch'
+          readonly path: string
+          readonly mode: 'exact' | 'prefix' | 'postfix' | 'infix'
+          readonly value: string
+          readonly caseSensitive: boolean
+      }
+    | {
+          readonly kind:
+              | 'in'
+              | 'notIn'
+              | 'arrayContains'
+              | 'arrayOverlaps'
+              | 'arrayEquals'
+              | 'arrayNotContains'
+              | 'arrayNotOverlaps'
           readonly path: string
           readonly values: readonly Scalar[]
       }

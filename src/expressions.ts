@@ -244,12 +244,129 @@ export function or<E extends Endpoint>(...conditions: readonly (Predicate<E> | u
     return combine('|', conditions)
 }
 
+/** Options controlling string matching helpers (`startsWith`, `endsWith`, `contains`). */
+export interface StringMatchOptions {
+    /** Whether matching is case-sensitive (`=` when `true`, `~` when `false`). Default: `true`. */
+    readonly caseSensitive?: boolean | undefined
+}
+
+function stringMatch<E extends Endpoint>(
+    field: FieldRef<E, unknown, boolean>,
+    mode: 'exact' | 'prefix' | 'postfix' | 'infix',
+    value: string,
+    caseSensitive: boolean,
+): Predicate<E> {
+    const reference = getReference(field)
+    if (typeof value !== 'string') throw new TypeError('String match helpers require a string value.')
+    if (typeof caseSensitive !== 'boolean') throw new TypeError('caseSensitive must be a boolean.')
+    const op = caseSensitive ? '=' : '~'
+    const escaped = escapeString(value)
+    const rhs =
+        mode === 'exact'
+            ? escaped
+            : mode === 'prefix'
+              ? `${escaped}*`
+              : mode === 'postfix'
+                ? `*${escaped}`
+                : `*${escaped}*`
+    return predicate<E>(reference.endpoint, `${reference.path} ${op} ${rhs}`, {
+        kind: 'stringMatch',
+        path: reference.path,
+        mode,
+        value,
+        caseSensitive,
+    })
+}
+
+/**
+ * Case-insensitive exact string match (`field ~ "value"`).
+ *
+ * @param field - A string field reference on the target endpoint.
+ * @param value - The exact string to compare without case sensitivity.
+ * @returns An opaque predicate for `.where()`.
+ * @throws {TypeError} When `field` is not a valid field reference or `value` is not a string.
+ * @example
+ * ```ts
+ * igdb.query('games').where((g) => ieq(g.name, 'elden ring'))
+ * ```
+ * @see https://api-docs.igdb.com/#filters
+ */
+export function ieq<E extends Endpoint>(field: FieldRef<E, string, boolean>, value: string): Predicate<E> {
+    return stringMatch(field, 'exact', value, false)
+}
+
+/**
+ * Prefix string match (`field = "prefix"*` or `field ~ "prefix"*`).
+ *
+ * @param field - A string field reference on the target endpoint.
+ * @param value - The prefix string to match.
+ * @param options - Optional matching settings (`caseSensitive` defaults to `true`).
+ * @returns An opaque predicate for `.where()`.
+ * @throws {TypeError} When `field` is invalid or `value` is not a string.
+ * @example
+ * ```ts
+ * igdb.query('games').where((g) => startsWith(g.name, 'Super', { caseSensitive: false }))
+ * ```
+ * @see https://api-docs.igdb.com/#filters
+ */
+export function startsWith<E extends Endpoint>(
+    field: FieldRef<E, string, boolean>,
+    value: string,
+    options?: StringMatchOptions,
+): Predicate<E> {
+    return stringMatch(field, 'prefix', value, options?.caseSensitive ?? true)
+}
+
+/**
+ * Postfix string match (`field = *"suffix"` or `field ~ *"suffix"`).
+ *
+ * @param field - A string field reference on the target endpoint.
+ * @param value - The suffix string to match.
+ * @param options - Optional matching settings (`caseSensitive` defaults to `true`).
+ * @returns An opaque predicate for `.where()`.
+ * @throws {TypeError} When `field` is invalid or `value` is not a string.
+ * @example
+ * ```ts
+ * igdb.query('games').where((g) => endsWith(g.name, 'World'))
+ * ```
+ * @see https://api-docs.igdb.com/#filters
+ */
+export function endsWith<E extends Endpoint>(
+    field: FieldRef<E, string, boolean>,
+    value: string,
+    options?: StringMatchOptions,
+): Predicate<E> {
+    return stringMatch(field, 'postfix', value, options?.caseSensitive ?? true)
+}
+
+/**
+ * Infix (substring) string match (`field = *"part"*` or `field ~ *"part"*`).
+ *
+ * @param field - A string field reference on the target endpoint.
+ * @param value - The substring to match anywhere within the field.
+ * @param options - Optional matching settings (`caseSensitive` defaults to `true`).
+ * @returns An opaque predicate for `.where()`.
+ * @throws {TypeError} When `field` is invalid or `value` is not a string.
+ * @example
+ * ```ts
+ * igdb.query('games').where((g) => contains(g.name, 'zelda', { caseSensitive: false }))
+ * ```
+ * @see https://api-docs.igdb.com/#filters
+ */
+export function contains<E extends Endpoint>(
+    field: FieldRef<E, string, boolean>,
+    value: string,
+    options?: StringMatchOptions,
+): Predicate<E> {
+    return stringMatch(field, 'infix', value, options?.caseSensitive ?? true)
+}
+
 function listComparison<E extends Endpoint>(
     field: FieldRef<E, unknown, boolean>,
-    kind: 'in' | 'notIn' | 'arrayContains' | 'arrayOverlaps',
+    kind: 'in' | 'notIn' | 'arrayContains' | 'arrayOverlaps' | 'arrayEquals' | 'arrayNotContains' | 'arrayNotOverlaps',
     operator: '=' | '!=',
     values: readonly Scalar[],
-    bracket: '(' | '[',
+    bracket: '(' | '[' | '{',
     empty?: boolean,
 ): Predicate<E> {
     const reference = getReference(field)
@@ -262,7 +379,7 @@ function listComparison<E extends Endpoint>(
             value: empty,
         })
     }
-    const closing = bracket === '(' ? ')' : ']'
+    const closing = bracket === '(' ? ')' : bracket === '[' ? ']' : '}'
     const serialized = validated.map(formatScalar)
     return predicate<E>(
         reference.endpoint,
@@ -337,6 +454,94 @@ export function arrayOverlaps<E extends Endpoint>(
     values: readonly Scalar[],
 ): Predicate<E> {
     return listComparison(field, 'arrayOverlaps', '=', values, '(')
+}
+
+/**
+ * Exact array set equality (`field = {v1,v2}`). Matches records whose array contains
+ * the exact set of supplied values and no others (for example, platform exclusives).
+ *
+ * @param field - An array or many-relation field reference.
+ * @param values - Non-empty list of values that must match the array exactly.
+ * @returns An opaque predicate for `.where()`.
+ * @throws {RangeError} When `values` is empty.
+ * @example
+ * ```ts
+ * // PlayStation 4 exclusives
+ * igdb.query('games').where((g) => arrayEquals(g.platforms, [48]))
+ * ```
+ * @see https://api-docs.igdb.com/#filters
+ */
+export function arrayEquals<E extends Endpoint, Value extends Scalar>(
+    field: FieldRef<E, readonly Value[], boolean>,
+    values: readonly NoInfer<Value>[],
+): Predicate<E>
+export function arrayEquals<E extends Endpoint, Value extends Scalar>(
+    field: FieldRef<E, Value, true>,
+    values: readonly NoInfer<Value>[],
+): Predicate<E>
+export function arrayEquals<E extends Endpoint>(
+    field: FieldRef<E, unknown, boolean>,
+    values: readonly Scalar[],
+): Predicate<E> {
+    return listComparison(field, 'arrayEquals', '=', values, '{')
+}
+
+/**
+ * Negated all-match on an array (`field != [v1,v2]`). Matches records whose array does
+ * not contain every supplied value.
+ *
+ * @param field - An array or many-relation field reference.
+ * @param values - Non-empty list of values.
+ * @returns An opaque predicate for `.where()`.
+ * @throws {RangeError} When `values` is empty.
+ * @example
+ * ```ts
+ * igdb.query('games').where((g) => arrayNotContains(g.platforms, [6, 48]))
+ * ```
+ * @see https://api-docs.igdb.com/#filters
+ */
+export function arrayNotContains<E extends Endpoint, Value extends Scalar>(
+    field: FieldRef<E, readonly Value[], boolean>,
+    values: readonly NoInfer<Value>[],
+): Predicate<E>
+export function arrayNotContains<E extends Endpoint, Value extends Scalar>(
+    field: FieldRef<E, Value, true>,
+    values: readonly NoInfer<Value>[],
+): Predicate<E>
+export function arrayNotContains<E extends Endpoint>(
+    field: FieldRef<E, unknown, boolean>,
+    values: readonly Scalar[],
+): Predicate<E> {
+    return listComparison(field, 'arrayNotContains', '!=', values, '[')
+}
+
+/**
+ * Negated any-match on an array (`field != (v1,v2)`). Matches records whose array
+ * contains none of the supplied values (for example, excluding specific themes).
+ *
+ * @param field - An array or many-relation field reference.
+ * @param values - Non-empty list of values to exclude.
+ * @returns An opaque predicate for `.where()`.
+ * @throws {RangeError} When `values` is empty.
+ * @example
+ * ```ts
+ * igdb.query('games').where((g) => arrayNotOverlaps(g.themes, [42]))
+ * ```
+ * @see https://api-docs.igdb.com/#filters
+ */
+export function arrayNotOverlaps<E extends Endpoint, Value extends Scalar>(
+    field: FieldRef<E, readonly Value[], boolean>,
+    values: readonly NoInfer<Value>[],
+): Predicate<E>
+export function arrayNotOverlaps<E extends Endpoint, Value extends Scalar>(
+    field: FieldRef<E, Value, true>,
+    values: readonly NoInfer<Value>[],
+): Predicate<E>
+export function arrayNotOverlaps<E extends Endpoint>(
+    field: FieldRef<E, unknown, boolean>,
+    values: readonly Scalar[],
+): Predicate<E> {
+    return listComparison(field, 'arrayNotOverlaps', '!=', values, '(')
 }
 
 function order<E extends Endpoint>(field: AnyField, direction: 'asc' | 'desc'): OrderExpr<E> {
