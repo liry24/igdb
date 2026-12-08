@@ -50,7 +50,7 @@ function createIgdbErrors(): IgdbErrorCatalog {
                     params.envKey
                         ? `IGDB credentials are missing from server env group "${params.envKey}".`
                         : 'IGDB credentials are missing.',
-                fix: 'Register igdbEnv() in vitehub({ env: { server: { igdb: igdbEnv() } } }) and set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET (or provide clientId/clientSecret to useIgdbQuery()).',
+                fix: 'Register igdbEnv() in vitehub({ env: { server: { igdb: igdbEnv() } } }) and set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET (create a Confidential app at https://dev.twitch.tv/console/apps/create with Redirect URL http://localhost), or provide clientId/clientSecret to useIgdbQuery().',
                 data: (params: { readonly envKey?: string }): IgdbErrorDataMap['IGDB_CONFIG_MISSING'] =>
                     params.envKey === undefined ? {} : { envKey: params.envKey },
             },
@@ -60,7 +60,7 @@ function createIgdbErrors(): IgdbErrorCatalog {
                     params.status === undefined
                         ? 'Twitch OAuth authentication failed.'
                         : `Twitch OAuth authentication failed with HTTP ${params.status}.`,
-                fix: 'Verify your Twitch client ID and client secret and check Twitch authentication status.',
+                fix: 'Verify TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET (ensure Client Type is Confidential and the secret has not been rotated) and check Twitch authentication status.',
                 data: (params: { readonly status?: number }): IgdbErrorDataMap['IGDB_AUTH_FAILED'] =>
                     params.status === undefined ? {} : { status: params.status },
             },

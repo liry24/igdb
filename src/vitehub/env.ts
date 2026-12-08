@@ -38,12 +38,13 @@ export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
 
     const declarations: IgdbEnvDeclarationMap = {
         clientId: env({
-            description: 'Twitch / IGDB application Client ID.',
+            description: 'Twitch / IGDB application Client ID (https://dev.twitch.tv/console/apps/create).',
             ...(optional ? { optional: true } : {}),
             source: env.source(clientIdNames),
         }),
         clientSecret: env({
-            description: 'Twitch / IGDB application Client Secret.',
+            description:
+                'Twitch / IGDB application Client Secret (Confidential app at https://dev.twitch.tv/console/apps/create).',
             secret: true,
             ...(optional ? { optional: true } : {}),
             source: env.source(clientSecretNames),

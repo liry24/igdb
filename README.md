@@ -31,7 +31,29 @@ const igdb = createIgdbClient({ clientId, clientSecret /* or accessToken */ })
 const games = await igdb.query('games').fields('id', 'name', 'slug', 'cover.image_id').search('Zelda').limit(10)
 ```
 
-> Never expose Twitch `clientId`, `clientSecret`, or `accessToken` in browser code.
+> Never expose Twitch `clientId`, `clientSecret`, or `accessToken` in browser code. To develop without credentials, use the [in-memory emulator](#in-memory-emulator-liry24igdbemulator).
+
+<details>
+<summary>Need Twitch credentials? (1-minute setup)</summary>
+
+IGDB API v4 authenticates through Twitch. You only need a free Twitch account:
+
+1. Enable **Two-Factor Authentication (2FA)** in [Twitch Security Settings](https://www.twitch.tv/settings/security) (required by Twitch before registering an app).
+2. Open [Register Your Application](https://dev.twitch.tv/console/apps/create) in the Twitch Developer Console:
+    - **Name**: any unique application name.
+    - **OAuth Redirect URLs**: enter `http://localhost` and click **Add** (not used by IGDB, but required by the form).
+    - **Category**: choose any matching category (for example, `Website Integration`).
+    - **Client Type**: select **`Confidential`** (`Public` apps cannot generate a Client Secret).
+3. Open **Manage** on the created app, copy the **Client ID**, and click **New Secret** to generate a **Client Secret**.
+4. Store them in server-only environment variables (never commit `.env`):
+
+```env
+TWITCH_CLIENT_ID=your_client_id
+TWITCH_CLIENT_SECRET=your_client_secret
+# (IGDB_CLIENT_ID / IGDB_CLIENT_SECRET are also recognized by igdbEnv())
+```
+
+</details>
 
 ## Querying
 
