@@ -24,7 +24,7 @@ const baseConfig = {
 export default defineConfig([
     {
         ...baseConfig,
-        entry: ['src/index.ts', 'src/emulator.ts', 'src/images.ts'],
+        entry: ['src/index.ts', 'src/emulator.ts', 'src/images.ts', 'src/tags.ts'],
         deps: { onlyBundle: [], onlyImport: [] },
         clean: true,
     },

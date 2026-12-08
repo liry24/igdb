@@ -117,6 +117,8 @@ async function verify(): Promise<void> {
         'package/dist/images.js',
         'package/dist/index.d.ts',
         'package/dist/index.js',
+        'package/dist/tags.d.ts',
+        'package/dist/tags.js',
         'package/dist/testing.d.ts',
         'package/dist/testing.js',
         'package/dist/vitehub.d.ts',
@@ -157,6 +159,7 @@ async function verify(): Promise<void> {
         '.': { types: './dist/index.d.ts', default: './dist/index.js' },
         './emulator': { types: './dist/emulator.d.ts', default: './dist/emulator.js' },
         './images': { types: './dist/images.d.ts', default: './dist/images.js' },
+        './tags': { types: './dist/tags.d.ts', default: './dist/tags.js' },
         './testing': { types: './dist/testing.d.ts', default: './dist/testing.js' },
         './vitehub': { types: './dist/vitehub.d.ts', default: './dist/vitehub.js' },
     })
