@@ -815,6 +815,53 @@ function collapseUnexpandedValue(value: unknown): unknown {
     return deepClone(value)
 }
 
+interface ExclusionNode {
+    excluded: boolean
+    readonly children: Map<string, ExclusionNode>
+}
+
+function buildExclusionTree(paths: readonly string[] | undefined): ExclusionNode | undefined {
+    if (!paths || paths.length === 0) return undefined
+    const root: ExclusionNode = { excluded: false, children: new Map() }
+    for (const rawPath of paths) {
+        const segments = rawPath.split('.')
+        let node = root
+        for (let i = 0; i < segments.length; i++) {
+            const segment = segments[i]!
+            let child = node.children.get(segment)
+            if (!child) {
+                child = { excluded: false, children: new Map() }
+                node.children.set(segment, child)
+            }
+            if (i === segments.length - 1) {
+                child.excluded = true
+            }
+            node = child
+        }
+    }
+    return root
+}
+
+function applyExclusions(entity: EntityRecord, exclusion: ExclusionNode): EntityRecord {
+    const out: EntityRecord = {}
+    for (const [key, value] of Object.entries(entity)) {
+        const child = exclusion.children.get(key)
+        if (child?.excluded) continue
+        if (child && child.children.size > 0) {
+            if (Array.isArray(value)) {
+                out[key] = value.map((item: unknown) => (isRecord(item) ? applyExclusions(item, child) : item))
+                continue
+            }
+            if (isRecord(value)) {
+                out[key] = applyExclusions(value, child)
+                continue
+            }
+        }
+        out[key] = value
+    }
+    return out
+}
+
 function projectEntity(record: EntityRecord, node: ProjectionNode): EntityRecord {
     const out: EntityRecord = {}
     if (typeof record.id === 'number') {
@@ -958,7 +1005,11 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
 
         if (page.length === 0) return []
         const projection = buildProjectionTree(plan.endpoint, plan.fields, tables, indexes)
-        return page.map((record) => projectEntity(record, projection))
+        const exclusion = buildExclusionTree(plan.exclude)
+        return page.map((record) => {
+            const projected = projectEntity(record, projection)
+            return exclusion ? applyExclusions(projected, exclusion) : projected
+        })
     }
 
     const adapter = Object.freeze({ [EMULATOR_TRANSPORT]: execute })

@@ -195,3 +195,19 @@ createIgdbClient({ emulator, clientId: 'id' })
 createIgdbClient({ emulator, accessToken: 'token' })
 // @ts-expect-error emulator cannot be combined with clientSecret.
 createIgdbClient({ emulator, clientSecret: 'secret' })
+
+const excludedQuery = client
+    .query('games')
+    .fields('name', 'slug', 'cover.image_id', 'cover.url')
+    .exclude('slug', 'cover.url')
+type ExcludedRow = Awaited<typeof excludedQuery>[number]
+expectTypeOf<ExcludedRow>().toHaveProperty('id')
+expectTypeOf<ExcludedRow>().toHaveProperty('name')
+expectTypeOf<ExcludedRow>().not.toHaveProperty('slug')
+expectTypeOf<NonNullable<ExcludedRow['cover']>>().toHaveProperty('image_id')
+expectTypeOf<NonNullable<ExcludedRow['cover']>>().not.toHaveProperty('url')
+
+// @ts-expect-error wildcard is rejected by ValidateExcludeFields
+client.query('games').fields('*').exclude('*')
+// @ts-expect-error unknown field is rejected
+client.query('games').fields('*').exclude('nonexistent_field')

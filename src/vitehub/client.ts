@@ -11,6 +11,7 @@ import {
     type Predicate,
     type QueryResult,
     type RequestOptions,
+    type ValidateExcludeFields,
     type ValidateFields,
 } from '../index.js'
 import { getTestingEmulator, isIgdbEmulator } from '../testing-registry.js'
@@ -31,6 +32,7 @@ const inertPreviewClient: IgdbClient = /* @__PURE__ */ createIgdbClient({
 
 interface QueryClauses<E extends Endpoint> {
     readonly fields?: readonly [string, ...string[]] | undefined
+    readonly exclude?: readonly [string, ...string[]] | undefined
     readonly where?: Predicate<E> | undefined
     readonly orderBy?: OrderExpr<E> | undefined
     readonly search?: Parameters<IgdbQuery<E>['search']>[0] | undefined
@@ -147,21 +149,37 @@ function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
     }
 }
 
-function applyFields<E extends Endpoint, Current extends string, Next extends string>(
-    query: IgdbQuery<E, Current>,
+function applyFields<E extends Endpoint, Current extends string, Next extends string, Excluded extends string>(
+    query: IgdbQuery<E, Current, Excluded>,
     paths: readonly [string, ...string[]],
-): IgdbQuery<E, Next> {
+): IgdbQuery<E, Next, Excluded> {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Paths are already validated by ValidateFields at the public ViteHubIgdbQuery.fields() boundary.
     const target = query as unknown as {
-        fields(...args: readonly string[]): IgdbQuery<E, Next>
+        fields(...args: readonly string[]): IgdbQuery<E, Next, Excluded>
     }
     return target.fields(...paths)
+}
+
+function applyExclude<
+    E extends Endpoint,
+    Selection extends string,
+    CurrentExcluded extends string,
+    NextExcluded extends string,
+>(
+    query: IgdbQuery<E, Selection, CurrentExcluded>,
+    paths: readonly [string, ...string[]],
+): IgdbQuery<E, Selection, NextExcluded> {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Paths are already validated by ValidateExcludeFields at the public ViteHubIgdbQuery.exclude() boundary.
+    const target = query as unknown as {
+        exclude(...args: readonly string[]): IgdbQuery<E, Selection, NextExcluded>
+    }
+    return target.exclude(...paths)
 }
 
 function replayQuery<E extends Endpoint>(
     client: IgdbClient,
     endpoint: E,
-    { fields, where, orderBy, search, limit, offset }: QueryClauses<E>,
+    { fields, exclude, where, orderBy, search, limit, offset }: QueryClauses<E>,
 ): { execute(options?: RequestOptions): Promise<unknown[]> } {
     let query = client.query(endpoint)
     if (where !== undefined) query = query.where(() => where)
@@ -169,7 +187,11 @@ function replayQuery<E extends Endpoint>(
     if (search !== undefined) query = query.search(search)
     if (limit !== undefined) query = query.limit(limit)
     if (offset !== undefined) query = query.offset(offset)
-    return fields === undefined ? query : applyFields<E, 'id', string>(query, fields)
+    if (fields === undefined) {
+        return exclude === undefined ? query : applyExclude<E, 'id', never, string>(query, exclude)
+    }
+    const selected = applyFields<E, 'id', string, never>(query, fields)
+    return exclude === undefined ? selected : applyExclude<E, string, never, string>(selected, exclude)
 }
 
 /** Resolve with `IGDB_ABORTED` when `signal` aborts, without cancelling the shared `result`. */
@@ -220,17 +242,24 @@ function executeCached(
 }
 
 /** A ViteHub-native, reusable, immutable IGDB query returning `[error, data]` tuples. */
-export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id'> implements PromiseLike<
-    IgdbResult<QueryResult<E, Selection>[]>
-> {
+export class ViteHubIgdbQuery<
+    E extends Endpoint,
+    Selection extends string = 'id',
+    Excluded extends string = never,
+> implements PromiseLike<IgdbResult<QueryResult<E, Selection, Excluded>[]>> {
     readonly #endpoint: E
-    readonly #preview: IgdbQuery<E, Selection>
+    readonly #preview: IgdbQuery<E, Selection, Excluded>
     readonly #clauses: QueryClauses<E>
     readonly #run: QueryExecutor<E>
     #built: string | undefined
 
     /** @internal Construct queries with `useIgdb().query()`. */
-    constructor(endpoint: E, preview: IgdbQuery<E, Selection>, clauses: QueryClauses<E>, run: QueryExecutor<E>) {
+    constructor(
+        endpoint: E,
+        preview: IgdbQuery<E, Selection, Excluded>,
+        clauses: QueryClauses<E>,
+        run: QueryExecutor<E>,
+    ) {
         this.#endpoint = endpoint
         this.#preview = preview
         this.#clauses = clauses
@@ -240,9 +269,9 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
     /** Replace the selected fields. Dotted paths expand related records. */
     fields<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateFields<E, P>
-    ): ViteHubIgdbQuery<E, P[number]> {
-        const nextPreview = applyFields<E, Selection, P[number]>(this.#preview, paths)
-        return new ViteHubIgdbQuery<E, P[number]>(
+    ): ViteHubIgdbQuery<E, P[number], Excluded> {
+        const nextPreview = applyFields<E, Selection, P[number], Excluded>(this.#preview, paths)
+        return new ViteHubIgdbQuery<E, P[number], Excluded>(
             this.#endpoint,
             nextPreview,
             { ...this.#clauses, fields: paths },
@@ -250,8 +279,29 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
         )
     }
 
+    /**
+     * Exclude specific fields from the response, typically combined with `.fields('*')`.
+     * Replaces any previously excluded paths and omits them from the inferred result type.
+     *
+     * @param paths - One or more valid non-wildcard IGDB field paths to exclude.
+     * @returns A new immutable ViteHub query with the excluded fields applied.
+     * @throws {TypeError} When no paths are supplied or any path is invalid.
+     * @see https://api-docs.igdb.com/#exclude
+     */
+    exclude<const P extends readonly [string, ...string[]]>(
+        ...paths: P & ValidateExcludeFields<E, P>
+    ): ViteHubIgdbQuery<E, Selection, P[number]> {
+        const nextPreview = applyExclude<E, Selection, Excluded, P[number]>(this.#preview, paths)
+        return new ViteHubIgdbQuery<E, Selection, P[number]>(
+            this.#endpoint,
+            nextPreview,
+            { ...this.#clauses, exclude: paths },
+            this.#run,
+        )
+    }
+
     /** Replace the filter. Returning `undefined` removes the existing filter. */
-    where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): ViteHubIgdbQuery<E, Selection> {
+    where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): ViteHubIgdbQuery<E, Selection, Excluded> {
         let evaluated: Predicate<E> | undefined
         const nextPreview = this.#preview.where((fields) => {
             evaluated = callback(fields)
@@ -261,7 +311,7 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
     }
 
     /** Replace the sort with one field expression. */
-    orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): ViteHubIgdbQuery<E, Selection> {
+    orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): ViteHubIgdbQuery<E, Selection, Excluded> {
         let evaluated: OrderExpr<E> | undefined
         const nextPreview = this.#preview.orderBy((fields) => {
             evaluated = callback(fields)
@@ -271,19 +321,19 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
     }
 
     /** Search by name on an endpoint that supports IGDB search. */
-    search(text: Parameters<IgdbQuery<E, Selection>['search']>[0]): ViteHubIgdbQuery<E, Selection> {
+    search(text: Parameters<IgdbQuery<E, Selection, Excluded>['search']>[0]): ViteHubIgdbQuery<E, Selection, Excluded> {
         const nextPreview = this.#preview.search(text)
         return this.#with(nextPreview, { search: text })
     }
 
     /** Set the page size, from 1 to 500. */
-    limit(count: number): ViteHubIgdbQuery<E, Selection> {
+    limit(count: number): ViteHubIgdbQuery<E, Selection, Excluded> {
         const nextPreview = this.#preview.limit(count)
         return this.#with(nextPreview, { limit: count })
     }
 
     /** Set the zero-based page offset. */
-    offset(count: number): ViteHubIgdbQuery<E, Selection> {
+    offset(count: number): ViteHubIgdbQuery<E, Selection, Excluded> {
         const nextPreview = this.#preview.offset(count)
         return this.#with(nextPreview, { offset: count })
     }
@@ -293,7 +343,7 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
      * Emulator and unconfigured executions bypass the cache. Pass `false` to remove caching from a derived query.
      * `vite-hub/cache` needs a Nitro server and is imported on the first cached live execution.
      */
-    cache(options: IgdbCacheOptions | false): ViteHubIgdbQuery<E, Selection> {
+    cache(options: IgdbCacheOptions | false): ViteHubIgdbQuery<E, Selection, Excluded> {
         return this.#with(this.#preview, { cache: options === false ? undefined : normalizeCacheOptions(options) })
     }
 
@@ -303,24 +353,34 @@ export class ViteHubIgdbQuery<E extends Endpoint, Selection extends string = 'id
     }
 
     /** Execute the query and return a ViteHub `[error, data]` Result tuple. */
-    async execute(options?: RequestOptions): Promise<IgdbResult<QueryResult<E, Selection>[]>> {
+    async execute(options?: RequestOptions): Promise<IgdbResult<QueryResult<E, Selection, Excluded>[]>> {
         if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
         const result = await this.#run(this.#endpoint, this, this.#clauses, options)
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Projection matches Selection on success.
-        return result as IgdbResult<QueryResult<E, Selection>[]>
+        return result as IgdbResult<QueryResult<E, Selection, Excluded>[]>
     }
 
     /** Execute for `await` and Promise-compatible consumption, returning `[error, data]`. */
     // oxlint-disable-next-line unicorn/no-thenable -- Queries intentionally implement PromiseLike for direct await.
-    then<TResult1 = IgdbResult<QueryResult<E, Selection>[]>, TResult2 = never>(
-        onFulfilled?: ((value: IgdbResult<QueryResult<E, Selection>[]>) => TResult1 | PromiseLike<TResult1>) | null,
+    then<TResult1 = IgdbResult<QueryResult<E, Selection, Excluded>[]>, TResult2 = never>(
+        onFulfilled?:
+            | ((value: IgdbResult<QueryResult<E, Selection, Excluded>[]>) => TResult1 | PromiseLike<TResult1>)
+            | null,
         onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
     ): Promise<TResult1 | TResult2> {
         return this.execute().then(onFulfilled, onRejected)
     }
 
-    #with(preview: IgdbQuery<E, Selection>, update: Partial<QueryClauses<E>>): ViteHubIgdbQuery<E, Selection> {
-        return new ViteHubIgdbQuery<E, Selection>(this.#endpoint, preview, { ...this.#clauses, ...update }, this.#run)
+    #with(
+        preview: IgdbQuery<E, Selection, Excluded>,
+        update: Partial<QueryClauses<E>>,
+    ): ViteHubIgdbQuery<E, Selection, Excluded> {
+        return new ViteHubIgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            preview,
+            { ...this.#clauses, ...update },
+            this.#run,
+        )
     }
 }
 

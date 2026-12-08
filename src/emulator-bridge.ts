@@ -36,6 +36,7 @@ export interface OrderAst {
 export interface QueryPlan {
     readonly endpoint: Endpoint
     readonly fields: readonly string[]
+    readonly exclude?: readonly string[] | undefined
     readonly where?: PredicateAst | undefined
     readonly orderBy?: OrderAst | undefined
     readonly search?: string | undefined

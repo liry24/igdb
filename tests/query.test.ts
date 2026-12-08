@@ -252,4 +252,21 @@ describe('fluent queries', () => {
         expect(String(error)).not.toContain('secret-token')
         expect(JSON.stringify(error)).not.toContain('confidential')
     })
+
+    it('serializes exclude() clauses, deduplicates paths, and rejects wildcards', () => {
+        const igdb = createIgdbClient({ clientId: 'id', accessToken: 'token' })
+        const base = igdb.query('games').fields('*')
+        const excluded = base.exclude('screenshots', 'keywords', 'screenshots')
+
+        expect(base.build()).toBe('fields *;')
+        expect(excluded.build()).toBe('fields *; exclude screenshots,keywords;')
+        expect(excluded.exclude('cover.url').build()).toBe('fields *; exclude cover.url;')
+
+        // @ts-expect-error wildcard cannot be passed to exclude()
+        expect(() => base.exclude('*')).toThrow(TypeError)
+        // @ts-expect-error empty exclude() is invalid
+        expect(() => base.exclude()).toThrow(TypeError)
+        // @ts-expect-error nested wildcard is invalid
+        expect(() => base.exclude('cover.*')).toThrow(TypeError)
+    })
 })

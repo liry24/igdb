@@ -439,4 +439,22 @@ describe('IGDB emulator', () => {
         expect(ascIds).toEqual([2, 1, 3])
         expect(descIds).toEqual([1, 2, 3])
     })
+
+    it('omits top-level, nested, and id fields specified in exclude()', async () => {
+        const igdb = createIgdbClient({
+            emulator: createIgdbEmulator({
+                mode: 'replace',
+                data: {
+                    covers: [{ id: 10, image_id: 'co1', url: '//images.igdb.com/co1.jpg' }],
+                    games: [{ id: 1, name: 'Alpha', slug: 'alpha', rating: 90, cover: 10 }],
+                },
+            }),
+        })
+
+        const topLevel = await igdb.query('games').fields('*').exclude('slug', 'rating')
+        expect(topLevel).toEqual([{ id: 1, name: 'Alpha', cover: 10 }])
+
+        const nested = await igdb.query('games').fields('name', 'cover.*').exclude('cover.url', 'id')
+        expect(nested).toEqual([{ name: 'Alpha', cover: { id: 10, image_id: 'co1' } }])
+    })
 })

@@ -10,10 +10,11 @@ import {
 } from './expressions.js'
 import type { Endpoint } from './schema.js'
 import type { RequestOptions, Transport } from './transport.js'
-import type { EndpointFields, QueryResult, ValidateFields } from './types.js'
+import type { EndpointFields, QueryResult, ValidateExcludeFields, ValidateFields } from './types.js'
 
 interface QueryState {
     readonly fields: readonly string[]
+    readonly exclude?: readonly string[] | undefined
     readonly where?: string | undefined
     readonly whereAst?: PredicateAst | undefined
     readonly orderBy?: string | undefined
@@ -25,15 +26,18 @@ interface QueryState {
 }
 
 const fieldPathPattern: RegExp = /^(?:\*|[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*(?:\.\*)?)$/
+const excludePathPattern: RegExp = /^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/
 
 // Searchable endpoints listed at https://api-docs.igdb.com/, plus Search itself.
 const searchableEndpoints = ['characters', 'collections', 'games', 'platforms', 'search', 'themes'] as const
 type SearchableEndpoint = (typeof searchableEndpoints)[number]
 
 /** A reusable, immutable query. Await it or call execute() to fetch a fresh page. */
-export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> implements PromiseLike<
-    QueryResult<E, Selection>[]
-> {
+export class IgdbQuery<
+    E extends Endpoint,
+    Selection extends string = 'id',
+    Excluded extends string = never,
+> implements PromiseLike<QueryResult<E, Selection, Excluded>[]> {
     readonly #endpoint: E
     readonly #transport: Transport
     readonly #state: QueryState
@@ -48,18 +52,45 @@ export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> impl
     /** Replace the selected fields. Dotted paths expand related records. */
     fields<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateFields<E, P>
-    ): IgdbQuery<E, P[number]> {
+    ): IgdbQuery<E, P[number], Excluded> {
         if (paths.length === 0 || paths.some((path) => typeof path !== 'string' || !fieldPathPattern.test(path))) {
             throw new TypeError('fields() requires valid, nonempty IGDB field paths.')
         }
-        return new IgdbQuery<E, P[number]>(this.#endpoint, this.#transport, {
+        return new IgdbQuery<E, P[number], Excluded>(this.#endpoint, this.#transport, {
             ...this.#state,
             fields: [...new Set(paths)],
         })
     }
 
+    /**
+     * Exclude specific fields from the response, typically combined with `.fields('*')`.
+     * Replaces any previously excluded paths and omits them from the inferred result type.
+     *
+     * Serializes as an APICalypse `exclude <paths>;` clause. Wildcards (`'*'`) are not allowed.
+     *
+     * @param paths - One or more valid IGDB field paths (including dotted nested paths) to exclude.
+     * @returns A new immutable query with the excluded fields applied.
+     * @throws {TypeError} When no paths are supplied or any path is not a valid non-wildcard IGDB field path.
+     * @example
+     * ```ts
+     * const games = await igdb.query('games').fields('*').exclude('screenshots', 'keywords').limit(10)
+     * ```
+     * @see https://api-docs.igdb.com/#exclude
+     */
+    exclude<const P extends readonly [string, ...string[]]>(
+        ...paths: P & ValidateExcludeFields<E, P>
+    ): IgdbQuery<E, Selection, P[number]> {
+        if (paths.length === 0 || paths.some((path) => typeof path !== 'string' || !excludePathPattern.test(path))) {
+            throw new TypeError('exclude() requires valid, nonempty, non-wildcard IGDB field paths.')
+        }
+        return new IgdbQuery<E, Selection, P[number]>(this.#endpoint, this.#transport, {
+            ...this.#state,
+            exclude: [...new Set(paths)],
+        })
+    }
+
     /** Replace the filter. Returning undefined removes the existing filter. */
-    where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): IgdbQuery<E, Selection> {
+    where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): IgdbQuery<E, Selection, Excluded> {
         if (typeof callback !== 'function') throw new TypeError('where() requires a callback.')
         const compiled = compilePredicate(callback(createFields(this.#endpoint)), this.#endpoint)
         return this.#with({
@@ -69,7 +100,7 @@ export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> impl
     }
 
     /** Replace the sort with one field expression. */
-    orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): IgdbQuery<E, Selection> {
+    orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): IgdbQuery<E, Selection, Excluded> {
         if (typeof callback !== 'function') throw new TypeError('orderBy() requires a callback.')
         const compiled = compileOrder(callback(createFields(this.#endpoint)), this.#endpoint)
         return this.#with({
@@ -79,7 +110,7 @@ export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> impl
     }
 
     /** Search by name on an endpoint that supports IGDB search. */
-    search(text: [E] extends [SearchableEndpoint] ? string : never): IgdbQuery<E, Selection> {
+    search(text: [E] extends [SearchableEndpoint] ? string : never): IgdbQuery<E, Selection, Excluded> {
         if (!(searchableEndpoints as readonly Endpoint[]).includes(this.#endpoint)) {
             throw new TypeError('This IGDB endpoint does not support search().')
         }
@@ -88,7 +119,7 @@ export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> impl
     }
 
     /** Set the page size, from 1 to 500. */
-    limit(count: number): IgdbQuery<E, Selection> {
+    limit(count: number): IgdbQuery<E, Selection, Excluded> {
         if (!Number.isSafeInteger(count) || count < 1 || count > 500) {
             throw new RangeError('limit() must be an integer from 1 to 500.')
         }
@@ -96,7 +127,7 @@ export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> impl
     }
 
     /** Set the zero-based page offset. */
-    offset(count: number): IgdbQuery<E, Selection> {
+    offset(count: number): IgdbQuery<E, Selection, Excluded> {
         if (!Number.isSafeInteger(count) || count < 0) {
             throw new RangeError('offset() must be a nonnegative safe integer.')
         }
@@ -105,8 +136,9 @@ export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> impl
 
     /** Serialize the query without fetching or acquiring a token. */
     build(): string {
-        const { fields, where, orderBy, search, limit, offset } = this.#state
+        const { fields, exclude, where, orderBy, search, limit, offset } = this.#state
         const clauses = [`fields ${fields.join(',')};`]
+        if (exclude !== undefined && exclude.length > 0) clauses.push(`exclude ${exclude.join(',')};`)
         if (search !== undefined) clauses.push(`search ${search};`)
         if (where !== undefined) clauses.push(`where ${where};`)
         if (orderBy !== undefined) clauses.push(`sort ${orderBy};`)
@@ -116,10 +148,11 @@ export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> impl
     }
 
     /** Fetch one page. The response is not mapped or fully schema-validated. */
-    async execute(options?: RequestOptions): Promise<QueryResult<E, Selection>[]> {
+    async execute(options?: RequestOptions): Promise<QueryResult<E, Selection, Excluded>[]> {
         const plan: QueryPlan = {
             endpoint: this.#endpoint,
             fields: this.#state.fields,
+            exclude: this.#state.exclude,
             where: this.#state.whereAst,
             orderBy: this.#state.orderByAst,
             search: this.#state.searchRaw,
@@ -134,20 +167,20 @@ export class IgdbQuery<E extends Endpoint, Selection extends string = 'id'> impl
             throw new IgdbError('INVALID_RESPONSE', 'request')
         }
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- IGDB owns the selected entity shapes; only the response envelope is checked here.
-        return result as QueryResult<E, Selection>[]
+        return result as QueryResult<E, Selection, Excluded>[]
     }
 
     /** Execute for await and Promise-compatible consumption. Each call fetches again. */
     // oxlint-disable-next-line unicorn/no-thenable -- Queries intentionally implement PromiseLike for direct await.
-    then<TResult1 = QueryResult<E, Selection>[], TResult2 = never>(
-        onFulfilled?: ((value: QueryResult<E, Selection>[]) => TResult1 | PromiseLike<TResult1>) | null,
+    then<TResult1 = QueryResult<E, Selection, Excluded>[], TResult2 = never>(
+        onFulfilled?: ((value: QueryResult<E, Selection, Excluded>[]) => TResult1 | PromiseLike<TResult1>) | null,
         onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
     ): Promise<TResult1 | TResult2> {
         return this.execute().then(onFulfilled, onRejected)
     }
 
-    #with(update: Partial<QueryState>): IgdbQuery<E, Selection> {
-        return new IgdbQuery<E, Selection>(this.#endpoint, this.#transport, {
+    #with(update: Partial<QueryState>): IgdbQuery<E, Selection, Excluded> {
+        return new IgdbQuery<E, Selection, Excluded>(this.#endpoint, this.#transport, {
             ...this.#state,
             ...update,
         })
