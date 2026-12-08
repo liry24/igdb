@@ -24,7 +24,7 @@ const baseConfig = {
 export default defineConfig([
     {
         ...baseConfig,
-        entry: ['src/index.ts', 'src/emulator.ts', 'src/images.ts', 'src/tags.ts'],
+        entry: ['src/index.ts', 'src/emulator.ts', 'src/images.ts', 'src/tags.ts', 'src/webhooks.ts'],
         deps: { onlyBundle: [], onlyImport: [] },
         clean: true,
     },
@@ -50,16 +50,6 @@ export default defineConfig([
         // Separate from the vitehub build so the shared testing registry is inlined, not emitted as a chunk.
         ...baseConfig,
         entry: ['src/testing.ts'],
-        deps: {
-            onlyBundle: [],
-            onlyImport: [],
-            neverBundle: coreNeverBundle,
-        },
-        clean: false,
-    },
-    {
-        ...baseConfig,
-        entry: ['src/webhooks.ts'],
         deps: {
             onlyBundle: [],
             onlyImport: [],

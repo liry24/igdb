@@ -1,202 +1,10 @@
-import { endpoints } from './endpoints.js'
-import { IgdbError } from './errors.js'
-import type { Endpoint } from './schema.js'
-import type { RequestOptions, Transport } from './transport.js'
-
-/** IGDB webhook event operation type. */
-export type IgdbWebhookMethod = 'create' | 'update' | 'delete'
-
-/** Registered IGDB webhook object returned by the Webhooks API. */
-export interface IgdbWebhook {
-    readonly id: number
-    readonly url: string
-    readonly category?: number
-    readonly sub_category?: number
-    readonly active: boolean
-    readonly api_key?: string
-    readonly secret?: string
-    readonly created_at?: string
-    readonly updated_at?: string
-    readonly number_of_retries?: number
-}
-
-/** Parameters for registering a webhook via `client.webhooks.register()`. */
-export interface RegisterWebhookOptions {
-    /** Public HTTPS endpoint URL that will receive IGDB webhook POST deliveries (must respond 200 OK within 15s). */
-    readonly url: string
-    /** Event operation to subscribe to (`'create'`, `'update'`, or `'delete'`). */
-    readonly method: IgdbWebhookMethod
-    /** Shared secret sent back by IGDB in the `X-Secret` header for request verification. */
-    readonly secret: string
-}
-
-/** Management interface for IGDB Webhooks (`client.webhooks`). */
-export interface IgdbWebhooksClient {
-    /**
-     * Register (or reactivate) a webhook on an IGDB endpoint via `POST /v4/{endpoint}/webhooks/`.
-     *
-     * @param endpoint - Target IGDB v4 endpoint (for example `'games'`).
-     * @param params - Webhook `url`, `method`, and `secret`.
-     * @param options - Optional per-request `signal`, `timeout`, or retry overrides.
-     * @returns The registered webhook metadata.
-     * @throws {TypeError} When `endpoint`, `url`, `method`, or `secret` is invalid.
-     * @throws {IgdbError} When authentication or the IGDB API request fails.
-     * @example
-     * ```ts
-     * await igdb.webhooks.register('games', {
-     *   url: 'https://example.com/api/igdb-webhook',
-     *   method: 'update',
-     *   secret: process.env.IGDB_WEBHOOK_SECRET!,
-     * })
-     * ```
-     * @see https://api-docs.igdb.com/#webhooks
-     */
-    register(endpoint: Endpoint, params: RegisterWebhookOptions, options?: RequestOptions): Promise<IgdbWebhook>
-    /**
-     * List all registered webhooks via `GET /v4/webhooks/`.
-     *
-     * @param options - Optional per-request overrides.
-     * @returns Array of registered webhooks.
-     * @see https://api-docs.igdb.com/#webhooks
-     */
-    list(options?: RequestOptions): Promise<IgdbWebhook[]>
-    /**
-     * Fetch a single registered webhook by ID via `GET /v4/webhooks/{id}`.
-     *
-     * @param webhookId - Positive integer webhook ID.
-     * @param options - Optional per-request overrides.
-     * @returns The matching webhook metadata.
-     * @see https://api-docs.igdb.com/#webhooks
-     */
-    get(webhookId: number, options?: RequestOptions): Promise<IgdbWebhook>
-    /**
-     * Delete a registered webhook by ID via `DELETE /v4/webhooks/{id}`.
-     *
-     * @param webhookId - Positive integer webhook ID.
-     * @param options - Optional per-request overrides.
-     * @returns The deleted webhook confirmation object.
-     * @see https://api-docs.igdb.com/#webhooks
-     */
-    delete(webhookId: number, options?: RequestOptions): Promise<IgdbWebhook>
-    /**
-     * Trigger a test webhook delivery via `POST /v4/{endpoint}/webhooks/test/{webhookId}?entityId={entityId}`.
-     *
-     * @param endpoint - Target IGDB endpoint matching the registered webhook.
-     * @param webhookId - Positive integer webhook ID.
-     * @param entityId - Positive integer IGDB entity ID to deliver as a test payload.
-     * @param options - Optional per-request overrides.
-     * @returns Response payload returned by IGDB's test endpoint.
-     * @see https://api-docs.igdb.com/#webhooks
-     */
-    test(endpoint: Endpoint, webhookId: number, entityId: number, options?: RequestOptions): Promise<unknown>
-}
-
-const VALID_METHODS: ReadonlySet<string> = /* @__PURE__ */ new Set(['create', 'update', 'delete'])
-
-function assertPositiveInt(value: number, name: string): void {
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
-        throw new TypeError(`${name} must be a positive safe integer.`)
-    }
-}
-
-function assertValidEndpoint(endpoint: Endpoint): void {
-    if (typeof endpoint !== 'string' || !endpoints.includes(endpoint)) {
-        throw new TypeError('Unknown IGDB endpoint.')
-    }
-}
-
-function isWebhookObject(value: unknown): value is IgdbWebhook {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-    return (
-        typeof Reflect.get(value, 'id') === 'number' &&
-        typeof Reflect.get(value, 'url') === 'string' &&
-        typeof Reflect.get(value, 'active') === 'boolean'
-    )
-}
-
-function parseSingleWebhook(value: unknown): IgdbWebhook {
-    if (Array.isArray(value) && value.length === 1 && isWebhookObject(value[0])) {
-        return value[0]
-    }
-    if (isWebhookObject(value)) return value
-    throw new IgdbError('INVALID_RESPONSE', 'request')
-}
-
-/** @internal Create the `client.webhooks` management interface backed by a `Transport`. */
-export function createWebhooksClient(transport: Transport): IgdbWebhooksClient {
-    return {
-        async register(endpoint, params, options) {
-            assertValidEndpoint(endpoint)
-            if (typeof params !== 'object' || params === null) {
-                throw new TypeError('Webhook registration parameters must be an object.')
-            }
-            if (typeof params.url !== 'string' || !params.url.trim()) {
-                throw new TypeError('Webhook url must be a non-empty URL string.')
-            }
-            let parsedUrl: URL
-            try {
-                parsedUrl = new URL(params.url)
-            } catch {
-                throw new TypeError('Webhook url must be a valid HTTP(S) URL.')
-            }
-            if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
-                throw new TypeError('Webhook url must use http: or https:.')
-            }
-            if (!VALID_METHODS.has(params.method)) {
-                throw new TypeError("Webhook method must be 'create', 'update', or 'delete'.")
-            }
-            if (typeof params.secret !== 'string' || !params.secret.trim() || /[\r\n]/.test(params.secret)) {
-                throw new TypeError('Webhook secret must be a non-empty string without line breaks.')
-            }
-            const form = new URLSearchParams({
-                url: params.url,
-                method: params.method,
-                secret: params.secret,
-            })
-            const result = await transport.requestHttp(
-                'POST',
-                `${endpoint}/webhooks/`,
-                {
-                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-                    body: form.toString(),
-                },
-                options,
-            )
-            return parseSingleWebhook(result)
-        },
-
-        async list(options) {
-            const result = await transport.requestHttp('GET', 'webhooks/', {}, options)
-            if (!Array.isArray(result) || !result.every(isWebhookObject)) {
-                throw new IgdbError('INVALID_RESPONSE', 'request')
-            }
-            return result
-        },
-
-        async get(webhookId, options) {
-            assertPositiveInt(webhookId, 'webhookId')
-            const result = await transport.requestHttp('GET', `webhooks/${webhookId}`, {}, options)
-            return parseSingleWebhook(result)
-        },
-
-        async delete(webhookId, options) {
-            assertPositiveInt(webhookId, 'webhookId')
-            const result = await transport.requestHttp('DELETE', `webhooks/${webhookId}`, {}, options)
-            return parseSingleWebhook(result)
-        },
-
-        async test(endpoint, webhookId, entityId, options) {
-            assertValidEndpoint(endpoint)
-            assertPositiveInt(webhookId, 'webhookId')
-            assertPositiveInt(entityId, 'entityId')
-            return transport.requestHttp(
-                'POST',
-                `${endpoint}/webhooks/test/${webhookId}?entityId=${entityId}`,
-                {},
-                options,
-            )
-        },
-    }
+/** Minimal structural request interface accepted by `verifyWebhookRequest()` (compatible with Web Standard `Request`). */
+export interface WebhookRequest {
+    readonly method?: string | undefined
+    readonly headers: { get(name: string): string | null }
+    readonly body?: ReadableStream<Uint8Array> | null | undefined
+    json(): Promise<unknown>
+    text?(): Promise<string>
 }
 
 /** Options for `verifyWebhookRequest()`. */
@@ -205,6 +13,10 @@ export interface VerifyWebhookOptions {
     readonly secret: string
     /** Verify that `User-Agent` equals `'IGDB-Webhook-Bot'`. Default: `true`. */
     readonly checkUserAgent?: boolean | undefined
+    /** Maximum allowed request body size in bytes before rejecting with `INVALID_BODY`. Default: `1_048_576` (1 MiB). */
+    readonly maxBodyBytes?: number | undefined
+    /** Optional allowlist of expected IGDB endpoints (lowercase, for example `['games']`). */
+    readonly allowedEndpoints?: readonly string[] | undefined
 }
 
 /** Verified IGDB webhook delivery payload. */
@@ -232,7 +44,9 @@ export type VerifyWebhookResult =
     | { readonly ok: true; readonly event: IgdbWebhookEvent }
     | { readonly ok: false; readonly reason: WebhookVerificationFailureReason }
 
-const textEncoder: TextEncoder = /* @__PURE__ */ new TextEncoder()
+const DEFAULT_MAX_BODY_BYTES = 1_048_576
+const ENDPOINT_PATTERN = /^[a-z][a-z0-9_]*$/
+const POSITIVE_INT_STRING = /^[1-9]\d*$/
 
 /**
  * Constant-time comparison between the incoming `X-Secret` header and the expected webhook secret.
@@ -244,25 +58,84 @@ const textEncoder: TextEncoder = /* @__PURE__ */ new TextEncoder()
  * @see https://api-docs.igdb.com/#webhooks
  */
 export function verifyWebhookSecret(received: string | null | undefined, expected: string): boolean {
-    if (typeof received !== 'string' || typeof expected !== 'string' || expected.length === 0) {
+    if (typeof received !== 'string' || typeof expected !== 'string' || expected.trim().length === 0) {
         return false
     }
-    const a = textEncoder.encode(received)
-    const b = textEncoder.encode(expected)
-    const maxLen = Math.max(a.length, b.length)
-    let diff = a.length ^ b.length
-    for (let i = 0; i < maxLen; i += 1) {
-        diff |= (a[i] ?? 0) ^ (b[i] ?? 0)
+    let diff = received.length ^ expected.length
+    const receivedLen = received.length
+    for (let i = 0; i < expected.length; i += 1) {
+        const a = receivedLen > 0 ? received.charCodeAt(i % receivedLen) : 0
+        diff |= a ^ expected.charCodeAt(i)
     }
     return diff === 0
 }
 
+async function readBoundedJson(request: WebhookRequest, maxBodyBytes: number): Promise<unknown> {
+    const contentLength = request.headers.get('content-length')
+    if (contentLength !== null) {
+        const parsedLength = Number(contentLength.trim())
+        if (Number.isFinite(parsedLength) && parsedLength > maxBodyBytes) {
+            void request.body?.cancel().catch(() => {})
+            throw new RangeError('Webhook body exceeds maxBodyBytes.')
+        }
+    }
+
+    if (request.body && typeof request.body.getReader === 'function') {
+        const reader = request.body.getReader()
+        const chunks: Uint8Array[] = []
+        let total = 0
+        try {
+            for (;;) {
+                // oxlint-disable-next-line no-await-in-loop -- Streaming body chunks sequentially to enforce byte cap.
+                const { done, value } = await reader.read()
+                if (done) break
+                total += value.byteLength
+                if (total > maxBodyBytes) {
+                    void reader.cancel().catch(() => {})
+                    throw new RangeError('Webhook body exceeds maxBodyBytes.')
+                }
+                chunks.push(value)
+            }
+        } finally {
+            reader.releaseLock()
+        }
+        const merged = new Uint8Array(total)
+        let offset = 0
+        for (const chunk of chunks) {
+            merged.set(chunk, offset)
+            offset += chunk.byteLength
+        }
+        return JSON.parse(new TextDecoder().decode(merged))
+    }
+
+    if (typeof request.text === 'function') {
+        const text = await request.text()
+        if (new TextEncoder().encode(text).byteLength > maxBodyBytes) {
+            throw new RangeError('Webhook body exceeds maxBodyBytes.')
+        }
+        return JSON.parse(text)
+    }
+
+    return await request.json()
+}
+
+function parseDeleteId(value: unknown): number | undefined {
+    if (typeof value === 'number') {
+        return Number.isSafeInteger(value) && value >= 1 ? value : undefined
+    }
+    if (typeof value === 'string' && POSITIVE_INT_STRING.test(value)) {
+        const parsed = Number(value)
+        return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined
+    }
+    return undefined
+}
+
 /**
  * Verify and parse an incoming IGDB webhook HTTP `Request`.
- * Validates `X-Secret` (constant-time), `User-Agent: IGDB-Webhook-Bot`, `X-Endpoint`, `X-Operation`,
- * and parses the JSON body (`{ id }` for `delete`, entity record for `create` / `update`).
+ * Validates HTTP method (`POST`), `X-Secret` (constant-time), `User-Agent: IGDB-Webhook-Bot`, `X-Endpoint`, `X-Operation`,
+ * and parses the bounded JSON body (`{ id }` for `delete`, entity record for `create` / `update`).
  *
- * @param request - Web Standard `Request` received by your webhook handler.
+ * @param request - Web Standard `Request` (or compatible object) received by your webhook handler.
  * @param options - Verification options containing the expected `secret`.
  * @returns `{ ok: true, event }` when valid, or `{ ok: false, reason }` otherwise.
  * @example
@@ -276,23 +149,46 @@ export function verifyWebhookSecret(received: string | null | undefined, expecte
  * @see https://api-docs.igdb.com/#webhooks
  */
 export async function verifyWebhookRequest(
-    request: Request,
+    request: WebhookRequest,
     options: VerifyWebhookOptions,
 ): Promise<VerifyWebhookResult> {
+    if (typeof options !== 'object' || options === null) {
+        throw new TypeError('verifyWebhookRequest() requires an options object.')
+    }
+    const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
+    if (typeof maxBodyBytes !== 'number' || !Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) {
+        throw new TypeError('maxBodyBytes must be a positive safe integer.')
+    }
+    if (
+        typeof request !== 'object' ||
+        request === null ||
+        typeof request.headers !== 'object' ||
+        request.headers === null ||
+        typeof request.headers.get !== 'function'
+    ) {
+        return { ok: false, reason: 'INVALID_HEADERS' }
+    }
+    if (request.method !== undefined && request.method.toUpperCase() !== 'POST') {
+        return { ok: false, reason: 'INVALID_HEADERS' }
+    }
     if (!verifyWebhookSecret(request.headers.get('x-secret'), options.secret)) {
         return { ok: false, reason: 'INVALID_SECRET' }
     }
     if ((options.checkUserAgent ?? true) && request.headers.get('user-agent') !== 'IGDB-Webhook-Bot') {
         return { ok: false, reason: 'INVALID_USER_AGENT' }
     }
-    const endpoint = request.headers.get('x-endpoint')?.trim() ?? ''
-    const operation = request.headers.get('x-operation')?.trim() ?? ''
-    if (!endpoint || (operation !== 'create' && operation !== 'update' && operation !== 'delete')) {
+    const endpoint = request.headers.get('x-endpoint')?.trim().toLowerCase() ?? ''
+    const operation = request.headers.get('x-operation')?.trim().toLowerCase() ?? ''
+    if (
+        !ENDPOINT_PATTERN.test(endpoint) ||
+        (options.allowedEndpoints !== undefined && !options.allowedEndpoints.includes(endpoint)) ||
+        (operation !== 'create' && operation !== 'update' && operation !== 'delete')
+    ) {
         return { ok: false, reason: 'INVALID_HEADERS' }
     }
     let parsed: unknown
     try {
-        parsed = await request.json()
+        parsed = await readBoundedJson(request, maxBodyBytes)
     } catch {
         return { ok: false, reason: 'INVALID_BODY' }
     }
@@ -300,8 +196,8 @@ export async function verifyWebhookRequest(
         return { ok: false, reason: 'INVALID_BODY' }
     }
     if (operation === 'delete') {
-        const id: unknown = Reflect.get(parsed, 'id')
-        if (typeof id !== 'number' || !Number.isSafeInteger(id)) {
+        const id = Object.hasOwn(parsed, 'id') ? parseDeleteId(Reflect.get(parsed, 'id')) : undefined
+        if (id === undefined) {
             return { ok: false, reason: 'INVALID_BODY' }
         }
         return { ok: true, event: { endpoint, operation, payload: { id } } }
