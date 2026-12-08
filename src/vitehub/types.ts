@@ -141,7 +141,9 @@ export type IgdbMode = 'live' | 'emulator' | 'unconfigured'
 
 /** Query details passed to a function form of `IgdbCacheOptions.tags`. */
 export interface IgdbCacheTagContext {
-    readonly endpoint: Endpoint
+    readonly endpoint: Endpoint | 'multiquery'
+    /** Execution mode of the cached query (`'query'`, `'count'`, or `'multiquery'`). */
+    readonly mode: 'query' | 'count' | 'multiquery'
     /** APICalypse body, the same string as `.build()`. */
     readonly query: string
 }

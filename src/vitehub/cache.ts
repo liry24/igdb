@@ -150,7 +150,8 @@ async function sha256Hex(text: string): Promise<string> {
  */
 export async function runCached<T>(
     options: NormalizedCacheOptions,
-    endpoint: Endpoint,
+    endpoint: Endpoint | 'multiquery',
+    mode: 'query' | 'count' | 'multiquery',
     query: string,
     run: () => Promise<T>,
     keyPrefix: string = endpoint,
@@ -160,5 +161,5 @@ export async function runCached<T>(
         ? [existing, await sha256Hex(query)]
         : await Promise.all([getCachedRunner(options), sha256Hex(query)])
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Cached runner preserves the return type of `run`.
-    return (await runner(`${keyPrefix}:${hash}`, run, { endpoint, query })) as T
+    return (await runner(`${keyPrefix}:${hash}`, run, { endpoint, mode, query })) as T
 }

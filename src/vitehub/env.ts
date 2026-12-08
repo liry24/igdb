@@ -29,7 +29,7 @@ function normalizeSourceNames(value: string | readonly string[] | undefined, fal
  */
 export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
     const optional = options.optional ?? true
-    const includeEmulator = options.emulator ?? false
+    const includeEmulator = options.emulator ?? options.sources?.emulator !== undefined
     const clientIdNames = normalizeSourceNames(options.sources?.clientId, ['TWITCH_CLIENT_ID', 'IGDB_CLIENT_ID'])
     const clientSecretNames = normalizeSourceNames(options.sources?.clientSecret, [
         'TWITCH_CLIENT_SECRET',

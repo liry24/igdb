@@ -2,6 +2,8 @@ import { createDumpsClient, type IgdbDumpsClient } from './dumps.js'
 import { endpoints } from './endpoints.js'
 import {
     createMultiQuery,
+    getMultiQueryEntries,
+    replayMultiQuery,
     type IgdbMultiQuery,
     type MultiqueryBuilder,
     type MultiQueryEntry,
@@ -58,7 +60,7 @@ export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
     const transport = createTransport(options)
     const webhooks = createWebhooksClient(transport)
     const dumps = createDumpsClient(transport)
-    return {
+    const client: IgdbClient = {
         webhooks,
         dumps,
         query<E extends Endpoint>(endpoint: E): IgdbQuery<E> {
@@ -73,4 +75,9 @@ export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
             return createMultiQuery(transport, callback)
         },
     }
+    Object.defineProperty(client, Symbol.for('@liry24/igdb/multiquery-replay'), {
+        value: (preview: object, requestOptions?: Parameters<IgdbMultiQuery<Record<string, unknown>>['execute']>[0]) =>
+            replayMultiQuery(transport, getMultiQueryEntries(preview)).execute(requestOptions),
+    })
+    return client
 }
