@@ -8,9 +8,9 @@ import {
     type IgdbMultiQuery,
     type IgdbQuery,
     type IgdbSubQuery,
+    type IgdbTokenCache,
     type MultiQueryEntry,
     type MultiQueryResult,
-    type IgdbTokenCache,
     type OrderExpr,
     type PaginateOptions,
     type Predicate,
@@ -27,6 +27,9 @@ import { createKvTokenCache } from './kv-cache.js'
 import { isKvLike, isRecord, isTokenCache } from './shared.js'
 import type { IgdbCacheOptions, IgdbMode, IgdbResult, ViteHubIgdbOptions } from './types.js'
 
+const QUERY_REPLAY: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/query-replay')
+const MULTIQUERY_REPLAY: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/multiquery-replay')
+
 const inertFetch: typeof globalThis.fetch = (): never => {
     throw new Error('Inert preview client cannot execute requests.')
 }
@@ -37,40 +40,14 @@ const inertPreviewClient: IgdbClient = /* @__PURE__ */ createIgdbClient({
     fetch: inertFetch,
 })
 
-const viteHubQueryPreviews: WeakMap<object, IgdbQuery<Endpoint, string, string>> = /* @__PURE__ */ new WeakMap()
+const viteHubQueryPreviews: WeakMap<object, object> = /* @__PURE__ */ new WeakMap()
 
-/** Builder passed to `useIgdb().multiquery(callback)` supporting both core `IgdbQuery` and `ViteHubIgdbQuery` in `q.from()`. */
+/** Builder passed to `useIgdbMultiquery(callback)` supporting both core `IgdbQuery` and `ViteHubIgdbQuery` in `q.from()`. */
 export interface ViteHubMultiqueryBuilder {
     <E extends Endpoint>(endpoint: E): IgdbSubQuery<E>
     from<E extends Endpoint, Selection extends string, Excluded extends string>(
         query: IgdbQuery<E, Selection, Excluded> | ViteHubIgdbQuery<E, Selection, Excluded>,
     ): IgdbSubQuery<E, Selection, Excluded>
-}
-
-interface QueryClauses<E extends Endpoint> {
-    readonly fields?: readonly [string, ...string[]] | undefined
-    readonly exclude?: readonly [string, ...string[]] | undefined
-    readonly where?: Predicate<E> | undefined
-    readonly orderBy?: OrderExpr<E> | undefined
-    readonly search?: Parameters<IgdbQuery<E>['search']>[0] | undefined
-    readonly limit?: number | undefined
-    readonly offset?: number | undefined
-    readonly cache?: NormalizedCacheOptions | undefined
-}
-
-type QueryExecutor<E extends Endpoint> = {
-    execute(
-        endpoint: E,
-        query: { build(): string },
-        clauses: QueryClauses<E>,
-        options?: RequestOptions,
-    ): Promise<IgdbResult<unknown[]>>
-    count(
-        endpoint: E,
-        query: { buildCount(): string },
-        clauses: QueryClauses<E>,
-        options?: RequestOptions,
-    ): Promise<IgdbResult<number>>
 }
 
 function typeError(message: string): never {
@@ -97,7 +74,7 @@ type ExecutionPlan =
 
 const EMULATOR_PLAN: ExecutionPlan = { mode: 'emulator' }
 
-/** Decide which source answers a request. Shared by `mode()` and query execution so both always agree. */
+/** Decide which source answers a request. Shared by `useIgdbMode()` and query execution so both always agree. */
 function resolveExecution(options: ViteHubIgdbOptions): ExecutionPlan {
     // An emulator installed by @liry24/igdb/testing overrides everything else.
     const testingEmulator = getTestingEmulator()
@@ -133,7 +110,7 @@ function resolveExecution(options: ViteHubIgdbOptions): ExecutionPlan {
     return { mode: 'unconfigured', envKey: config.envKey }
 }
 
-function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
+function validateViteHubOptions(options: ViteHubIgdbOptions): void {
     if (options.timeout !== undefined) validateTimeout(options.timeout)
     if (options.accessToken !== undefined && options.clientSecret !== undefined) {
         typeError('Provide at most one of accessToken or clientSecret.')
@@ -173,7 +150,7 @@ function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
     // Removed option: fail loudly instead of silently ignoring it.
     if (Reflect.get(options, 'dev') !== undefined) {
         typeError(
-            'useIgdb({ dev }) was removed. Pass emulator: "fallback" where missing credentials should use the emulator.',
+            'dev option was removed. Pass emulator: "fallback" where missing credentials should use the emulator.',
         )
     }
     if (
@@ -196,51 +173,6 @@ function validateUseIgdbOptions(options: ViteHubIgdbOptions): void {
     }
 }
 
-function applyFields<E extends Endpoint, Current extends string, Next extends string, Excluded extends string>(
-    query: IgdbQuery<E, Current, Excluded>,
-    paths: readonly [string, ...string[]],
-): IgdbQuery<E, Next, Excluded> {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Paths are already validated by ValidateFields at the public ViteHubIgdbQuery.fields() boundary.
-    const target = query as unknown as {
-        fields(...args: readonly string[]): IgdbQuery<E, Next, Excluded>
-    }
-    return target.fields(...paths)
-}
-
-function applyExclude<
-    E extends Endpoint,
-    Selection extends string,
-    CurrentExcluded extends string,
-    NextExcluded extends string,
->(
-    query: IgdbQuery<E, Selection, CurrentExcluded>,
-    paths: readonly [string, ...string[]],
-): IgdbQuery<E, Selection, NextExcluded> {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Paths are already validated by ValidateExcludeFields at the public ViteHubIgdbQuery.exclude() boundary.
-    const target = query as unknown as {
-        exclude(...args: readonly string[]): IgdbQuery<E, Selection, NextExcluded>
-    }
-    return target.exclude(...paths)
-}
-
-function replayQuery<E extends Endpoint>(
-    client: IgdbClient,
-    endpoint: E,
-    { fields, exclude, where, orderBy, search, limit, offset }: QueryClauses<E>,
-): { execute(options?: RequestOptions): Promise<unknown[]>; count(options?: RequestOptions): Promise<number> } {
-    let query = client.query(endpoint)
-    if (where !== undefined) query = query.where(() => where)
-    if (orderBy !== undefined) query = query.orderBy(() => orderBy)
-    if (search !== undefined) query = query.search(search)
-    if (limit !== undefined) query = query.limit(limit)
-    if (offset !== undefined) query = query.offset(offset)
-    if (fields === undefined) {
-        return exclude === undefined ? query : applyExclude<E, 'id', never, string>(query, exclude)
-    }
-    const selected = applyFields<E, 'id', string, never>(query, fields)
-    return exclude === undefined ? selected : applyExclude<E, string, never, string>(selected, exclude)
-}
-
 /** Resolve with `IGDB_ABORTED` when `signal` aborts, without cancelling the shared `result`. */
 function detachOnAbort<T>(result: Promise<IgdbResult<T>>, signal: AbortSignal | undefined): Promise<IgdbResult<T>> {
     if (signal === undefined) return result
@@ -255,19 +187,10 @@ function detachOnAbort<T>(result: Promise<IgdbResult<T>>, signal: AbortSignal | 
     })
 }
 
-/**
- * Execute a live query through `vite-hub/cache`. The shared run never receives the caller's signal,
- * so one caller aborting does not cancel the request other callers (and the cache) are waiting on.
- */
 function stripSignal(options: RequestOptions | undefined): RequestOptions | undefined {
     if (options === undefined) return undefined
-    const shared: RequestOptions = {
-        ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-        ...(options.retry === undefined ? {} : { retry: options.retry }),
-        ...(options.retryDelay === undefined ? {} : { retryDelay: options.retryDelay }),
-        ...(options.retryStatusCodes === undefined ? {} : { retryStatusCodes: options.retryStatusCodes }),
-    }
-    return Object.keys(shared).length === 0 ? undefined : shared
+    const { signal: _ignored, ...rest } = options
+    return Object.keys(rest).length > 0 ? rest : undefined
 }
 
 function executeCached<T>(
@@ -304,314 +227,35 @@ function executeCached<T>(
     return detachOnAbort(shared, requestOptions?.signal)
 }
 
-/** A ViteHub-native, reusable, immutable IGDB query returning `[error, data]` tuples. */
-export class ViteHubIgdbQuery<
-    E extends Endpoint,
-    Selection extends string = 'id',
-    Excluded extends string = never,
-> implements PromiseLike<IgdbResult<QueryResult<E, Selection, Excluded>[]>> {
-    readonly #endpoint: E
-    readonly #preview: IgdbQuery<E, Selection, Excluded>
-    readonly #clauses: QueryClauses<E>
-    readonly #run: QueryExecutor<E>
-    #built: string | undefined
-
-    /** @internal Construct queries with `useIgdb().query()`. */
-    constructor(
-        endpoint: E,
-        preview: IgdbQuery<E, Selection, Excluded>,
-        clauses: QueryClauses<E>,
-        run: QueryExecutor<E>,
-    ) {
-        this.#endpoint = endpoint
-        this.#preview = preview
-        this.#clauses = clauses
-        this.#run = run
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Erased preview reference for q.from() unwrapping.
-        viteHubQueryPreviews.set(this, preview as unknown as IgdbQuery<Endpoint, string, string>)
-    }
-
-    /** Replace the selected fields. Dotted paths expand related records. */
-    fields<const P extends readonly [string, ...string[]]>(
-        ...paths: P & ValidateFields<E, P>
-    ): ViteHubIgdbQuery<E, P[number], Excluded> {
-        const nextPreview = applyFields<E, Selection, P[number], Excluded>(this.#preview, paths)
-        return new ViteHubIgdbQuery<E, P[number], Excluded>(
-            this.#endpoint,
-            nextPreview,
-            { ...this.#clauses, fields: paths },
-            this.#run,
-        )
-    }
-
-    /**
-     * Exclude specific fields from the response, typically combined with `.fields('*')`.
-     * Replaces any previously excluded paths and omits them from the inferred result type.
-     *
-     * @param paths - One or more valid non-wildcard IGDB field paths to exclude.
-     * @returns A new immutable ViteHub query with the excluded fields applied.
-     * @throws {TypeError} When no paths are supplied or any path is invalid.
-     * @see https://api-docs.igdb.com/#exclude
-     */
-    exclude<const P extends readonly [string, ...string[]]>(
-        ...paths: P & ValidateExcludeFields<E, P>
-    ): ViteHubIgdbQuery<E, Selection, P[number]> {
-        const nextPreview = applyExclude<E, Selection, Excluded, P[number]>(this.#preview, paths)
-        return new ViteHubIgdbQuery<E, Selection, P[number]>(
-            this.#endpoint,
-            nextPreview,
-            { ...this.#clauses, exclude: paths },
-            this.#run,
-        )
-    }
-
-    /** Replace the filter. Returning `undefined` removes the existing filter. */
-    where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): ViteHubIgdbQuery<E, Selection, Excluded> {
-        let evaluated: Predicate<E> | undefined
-        const nextPreview = this.#preview.where((fields) => {
-            evaluated = callback(fields)
-            return evaluated
-        })
-        return this.#with(nextPreview, { where: evaluated })
-    }
-
-    /** Replace the sort with one field expression. */
-    orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): ViteHubIgdbQuery<E, Selection, Excluded> {
-        let evaluated: OrderExpr<E> | undefined
-        const nextPreview = this.#preview.orderBy((fields) => {
-            evaluated = callback(fields)
-            return evaluated
-        })
-        return this.#with(nextPreview, { orderBy: evaluated })
-    }
-
-    /** Search by name on an endpoint that supports IGDB search. */
-    search(text: Parameters<IgdbQuery<E, Selection, Excluded>['search']>[0]): ViteHubIgdbQuery<E, Selection, Excluded> {
-        const nextPreview = this.#preview.search(text)
-        return this.#with(nextPreview, { search: text })
-    }
-
-    /** Set the page size, from 1 to 500. */
-    limit(count: number): ViteHubIgdbQuery<E, Selection, Excluded> {
-        const nextPreview = this.#preview.limit(count)
-        return this.#with(nextPreview, { limit: count })
-    }
-
-    /** Set the zero-based page offset. */
-    offset(count: number): ViteHubIgdbQuery<E, Selection, Excluded> {
-        const nextPreview = this.#preview.offset(count)
-        return this.#with(nextPreview, { offset: count })
-    }
-
-    /**
-     * Cache live results with `defineCachedFunction()` from `vite-hub/cache`, keyed by endpoint and the `.build()` body.
-     * Emulator and unconfigured executions bypass the cache. Pass `false` to remove caching from a derived query.
-     * `vite-hub/cache` needs a Nitro server and is imported on the first cached live execution.
-     */
-    cache(options: IgdbCacheOptions | false): ViteHubIgdbQuery<E, Selection, Excluded> {
-        return this.#with(this.#preview, { cache: options === false ? undefined : normalizeCacheOptions(options) })
-    }
-
-    /** Serialize the APICalypse query synchronously without fetching or acquiring a token. */
-    build(): string {
-        return (this.#built ??= this.#preview.build())
-    }
-
-    /**
-     * Serialize the APICalypse count query body for `POST /v4/{endpoint}/count`.
-     *
-     * @returns The serialized `search` and `where` clauses.
-     * @see https://api-docs.igdb.com/#examples
-     */
-    buildCount(): string {
-        return this.#preview.buildCount()
-    }
-
-    /** Execute the query and return a ViteHub `[error, data]` Result tuple. */
-    async execute(options?: RequestOptions): Promise<IgdbResult<QueryResult<E, Selection, Excluded>[]>> {
-        if (options?.timeout !== undefined) validateTimeout(options.timeout)
-        const result = await this.#run.execute(this.#endpoint, this, this.#clauses, options)
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Projection matches Selection on success.
-        return result as IgdbResult<QueryResult<E, Selection, Excluded>[]>
-    }
-
-    /**
-     * Count matching records via `POST /v4/{endpoint}/count` and return a ViteHub `[error, count]` Result tuple.
-     * Supports `.cache()` on live executions.
-     *
-     * @param options - Optional per-request `signal` or timeout override.
-     * @returns `[undefined, count]` on success or `[error, undefined]` on failure.
-     * @see https://api-docs.igdb.com/#examples
-     */
-    async count(options?: RequestOptions): Promise<IgdbResult<number>> {
-        if (options?.timeout !== undefined) validateTimeout(options.timeout)
-        return this.#run.count(this.#endpoint, this, this.#clauses, options)
-    }
-
-    /**
-     * Iterate through pages sequentially, yielding `[error, page]` ViteHub Result tuples.
-     * Stops immediately after yielding an error, an empty page, a partial page, or `maxPages`.
-     *
-     * @param options - Optional `pageSize` (1–500), `maxPages`, `signal`, and timeout settings.
-     * @returns An `AsyncGenerator` of `[error, page]` Result tuples.
-     * @throws {RangeError} When `pageSize` or `maxPages` is out of range.
-     * @see https://api-docs.igdb.com/#pagination
-     */
-    async *paginate(
-        options?: PaginateOptions,
-    ): AsyncGenerator<IgdbResult<QueryResult<E, Selection, Excluded>[]>, void, undefined> {
-        const pageSize = options?.pageSize ?? this.#clauses.limit ?? 500
-        if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500) {
-            throw new RangeError('pageSize must be an integer from 1 to 500.')
-        }
-        const maxPages = options?.maxPages
-        if (maxPages !== undefined && (!Number.isSafeInteger(maxPages) || maxPages < 1)) {
-            throw new RangeError('maxPages must be a positive safe integer.')
-        }
-        const requestOptions: RequestOptions | undefined =
-            options === undefined
-                ? undefined
-                : {
-                      ...(options.signal === undefined ? {} : { signal: options.signal }),
-                      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-                      ...(options.retry === undefined ? {} : { retry: options.retry }),
-                      ...(options.retryDelay === undefined ? {} : { retryDelay: options.retryDelay }),
-                      ...(options.retryStatusCodes === undefined ? {} : { retryStatusCodes: options.retryStatusCodes }),
-                  }
-        const initialOffset = this.#clauses.offset
-        let offset = initialOffset ?? 0
-        const pageLimit = maxPages ?? Number.POSITIVE_INFINITY
-        for (let pageIndex = 0; pageIndex < pageLimit; pageIndex += 1) {
-            const pageQuery =
-                offset === 0 && initialOffset === undefined ? this.limit(pageSize) : this.limit(pageSize).offset(offset)
-            // oxlint-disable-next-line no-await-in-loop -- Pagination fetches pages sequentially until exhausted.
-            const result = await pageQuery.execute(requestOptions)
-            if (result[0] !== undefined) {
-                yield result
-                break
-            }
-            if (result[1].length === 0) break
-            yield result
-            if (result[1].length < pageSize) break
-            offset += pageSize
-        }
-    }
-
-    /** Execute for `await` and Promise-compatible consumption, returning `[error, data]`. */
-    // oxlint-disable-next-line unicorn/no-thenable -- Queries intentionally implement PromiseLike for direct await.
-    then<TResult1 = IgdbResult<QueryResult<E, Selection, Excluded>[]>, TResult2 = never>(
-        onFulfilled?:
-            | ((value: IgdbResult<QueryResult<E, Selection, Excluded>[]>) => TResult1 | PromiseLike<TResult1>)
-            | null,
-        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-    ): Promise<TResult1 | TResult2> {
-        return this.execute().then(onFulfilled, onRejected)
-    }
-
-    #with(
-        preview: IgdbQuery<E, Selection, Excluded>,
-        update: Partial<QueryClauses<E>>,
-    ): ViteHubIgdbQuery<E, Selection, Excluded> {
-        return new ViteHubIgdbQuery<E, Selection, Excluded>(
-            this.#endpoint,
-            preview,
-            { ...this.#clauses, ...update },
-            this.#run,
-        )
-    }
-}
-
-const MULTIQUERY_REPLAY: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/multiquery-replay')
-
-/** A ViteHub-native, reusable, immutable IGDB `/multiquery` batch returning `[error, data]` tuples. */
-export class ViteHubIgdbMultiQuery<Result extends Record<string, unknown>> implements PromiseLike<IgdbResult<Result>> {
-    readonly #preview: IgdbMultiQuery<Result>
-    readonly #cache: NormalizedCacheOptions | undefined
-    readonly #run: (
-        preview: IgdbMultiQuery<Result>,
+interface ExecutionRuntime {
+    runOperation<T>(
         cache: NormalizedCacheOptions | undefined,
-        options?: RequestOptions,
-    ) => Promise<IgdbResult<Result>>
-    #built: string | undefined
-
-    /** @internal */
-    constructor(
-        preview: IgdbMultiQuery<Result>,
-        cache: NormalizedCacheOptions | undefined,
-        run: (
-            preview: IgdbMultiQuery<Result>,
-            cache: NormalizedCacheOptions | undefined,
-            options?: RequestOptions,
-        ) => Promise<IgdbResult<Result>>,
-    ) {
-        this.#preview = preview
-        this.#cache = cache
-        this.#run = run
-    }
-
-    /** Cache live multiquery results with `vite-hub/cache`, keyed by the `.build()` body. */
-    cache(options: IgdbCacheOptions | false): ViteHubIgdbMultiQuery<Result> {
-        return new ViteHubIgdbMultiQuery<Result>(
-            this.#preview,
-            options === false ? undefined : normalizeCacheOptions(options),
-            this.#run,
-        )
-    }
-
-    /** Serialize the APICalypse `/multiquery` body synchronously. */
-    build(): string {
-        return (this.#built ??= this.#preview.build())
-    }
-
-    /** Execute the multiquery and return a ViteHub `[error, data]` Result tuple. */
-    async execute(options?: RequestOptions): Promise<IgdbResult<Result>> {
-        if (options?.timeout !== undefined) validateTimeout(options.timeout)
-        return this.#run(this.#preview, this.#cache, options)
-    }
-
-    /** Execute for `await` and Promise-compatible consumption, returning `[error, data]`. */
-    // oxlint-disable-next-line unicorn/no-thenable -- MultiQueries intentionally implement PromiseLike for direct await.
-    then<TResult1 = IgdbResult<Result>, TResult2 = never>(
-        onFulfilled?: ((value: IgdbResult<Result>) => TResult1 | PromiseLike<TResult1>) | null,
-        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
-    ): Promise<TResult1 | TResult2> {
-        return this.execute().then(onFulfilled, onRejected)
-    }
+        endpoint: Endpoint | 'multiquery',
+        mode: 'query' | 'count' | 'multiquery',
+        queryText: string,
+        keyPrefix: string,
+        invoke: (client: IgdbClient, opts: RequestOptions | undefined) => Promise<T>,
+        requestOptions?: RequestOptions,
+    ): Promise<IgdbResult<T>>
 }
 
-/** ViteHub-native IGDB client returning `[error, data]` Result tuples. */
-export interface ViteHubIgdbClient {
-    /** Choose an IGDB v4 endpoint. This does not perform any network I/O. */
-    query<E extends Endpoint>(endpoint: E): ViteHubIgdbQuery<E>
-    /**
-     * Batch up to 10 sub-queries into a single `POST /v4/multiquery` request returning `[error, data]`.
-     *
-     * @see https://api-docs.igdb.com/#multi-query
-     */
-    multiquery<Entries extends Record<string, MultiQueryEntry>>(
-        callback: (q: ViteHubMultiqueryBuilder) => Entries,
-    ): ViteHubIgdbMultiQuery<MultiQueryResult<Entries>>
-    /**
-     * Report which source would answer a query executed now, using the same resolution as query execution:
-     * - `'live'`: the IGDB API with the resolved Twitch credentials
-     * - `'emulator'`: `@liry24/igdb/emulator`
-     * - `'unconfigured'`: queries return `IGDB_CONFIG_MISSING`
-     *
-     * Synchronous and free of network I/O. It reads `useServerEnv()`, so call it where a query would run
-     * (for example inside a request handler). Throws `TypeError` for the same misconfigurations as execution,
-     * and rethrows Server Env errors from `useServerEnv()` (for example `ENV_REQUIRED_MISSING`) unchanged.
-     */
-    mode(): IgdbMode
+const MAX_SHARED_CLIENTS_PER_FETCH = 32
+const sharedLiveClientsByFetch: WeakMap<
+    typeof globalThis.fetch,
+    Map<string, IgdbClient>
+> = /* @__PURE__ */ new WeakMap()
+
+function canShareLiveClient(options: ViteHubIgdbOptions): boolean {
+    return (
+        options.tokenCache === undefined &&
+        options.retryDelay === undefined &&
+        options.retryStatusCodes === undefined &&
+        options.rateLimit === undefined &&
+        (options.kv === undefined || typeof options.kv === 'boolean' || typeof options.kv === 'string')
+    )
 }
 
-/**
- * Create a ViteHub-native IGDB client.
- * Synchronous and stateless across requests (`workerd`-safe): resolves `useServerEnv()`,
- * `SecretEnv.unseal()`, `vite-hub/kv` token caching, and emulator selection at execution time.
- */
-export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
-    validateUseIgdbOptions(options)
-
+function createExecutionRuntime(options: ViteHubIgdbOptions): ExecutionRuntime {
     let cachedEmulator: IgdbEmulator | undefined = isIgdbEmulator(options.emulator) ? options.emulator : undefined
     let resolvedKvCache: IgdbTokenCache | undefined = options.tokenCache
     let cachedLive:
@@ -656,6 +300,25 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
         ) {
             return cachedLive.client
         }
+
+        const fetchKey = options.fetch ?? globalThis.fetch
+        let sharedBucket: Map<string, IgdbClient> | undefined
+        let sharedKey: string | undefined
+        if (canShareLiveClient(options) && typeof fetchKey === 'function') {
+            sharedBucket = sharedLiveClientsByFetch.get(fetchKey)
+            if (!sharedBucket) {
+                sharedBucket = new Map<string, IgdbClient>()
+                sharedLiveClientsByFetch.set(fetchKey, sharedBucket)
+            }
+            const kvKey = typeof options.kv === 'string' ? options.kv : options.kv === false ? '0' : '1'
+            sharedKey = `${plan.auth}\0${plan.clientId}\0${plan.credential}\0${options.baseURL ?? ''}\0${options.timeout ?? ''}\0${options.retry ?? ''}\0${kvKey}`
+            const existing = sharedBucket.get(sharedKey)
+            if (existing) {
+                cachedLive = { auth: plan.auth, clientId: plan.clientId, credential: plan.credential, client: existing }
+                return existing
+            }
+        }
+
         const shared = {
             clientId: plan.clientId,
             ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
@@ -676,6 +339,13 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
                 clientSecret: plan.credential,
                 ...(tokenCache === undefined ? {} : { tokenCache }),
             })
+        }
+        if (sharedBucket && sharedKey !== undefined) {
+            if (sharedBucket.size >= MAX_SHARED_CLIENTS_PER_FETCH) {
+                const oldest = sharedBucket.keys().next().value
+                if (oldest !== undefined) sharedBucket.delete(oldest)
+            }
+            sharedBucket.set(sharedKey, client)
         }
         cachedLive = { auth: plan.auth, clientId: plan.clientId, credential: plan.credential, client }
         return client
@@ -700,94 +370,331 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
         cacheBasePrefix = `${options.baseURL.slice(0, end)}::`
     }
 
-    async function runOperation<T>(
+    return {
+        async runOperation<T>(
+            cache: NormalizedCacheOptions | undefined,
+            endpoint: Endpoint | 'multiquery',
+            mode: 'query' | 'count' | 'multiquery',
+            queryText: string,
+            keyPrefix: string,
+            invoke: (client: IgdbClient, opts: RequestOptions | undefined) => Promise<T>,
+            requestOptions?: RequestOptions,
+        ): Promise<IgdbResult<T>> {
+            if (requestOptions?.signal?.aborted) {
+                return [igdbErrors.IGDB_ABORTED({ phase: 'request' }), undefined]
+            }
+
+            const plan = resolveExecution(options)
+            if (plan.mode === 'unconfigured') {
+                return [
+                    igdbErrors.IGDB_CONFIG_MISSING(plan.envKey === undefined ? {} : { envKey: plan.envKey }),
+                    undefined,
+                ]
+            }
+
+            if (plan.mode === 'live' && cache !== undefined) {
+                return executeCached(
+                    cache,
+                    endpoint,
+                    mode,
+                    queryText,
+                    (sharedOptions) => invoke(getLiveClient(plan), sharedOptions),
+                    requestOptions,
+                    `${cacheBasePrefix}${keyPrefix}`,
+                )
+            }
+
+            const client =
+                plan.mode === 'emulator'
+                    ? getEmulatorClient(plan.emulator ?? (await getOrCreateEmulator()))
+                    : getLiveClient(plan)
+
+            try {
+                const data = await invoke(client, requestOptions)
+                return [undefined, data]
+            } catch (error) {
+                return [mapIgdbError(error), undefined]
+            }
+        },
+    }
+}
+
+function replayCoreQuery<T>(
+    client: IgdbClient,
+    preview: object,
+    mode: 'query' | 'count',
+    requestOptions: RequestOptions | undefined,
+): Promise<T> {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Internal symbol-keyed replay helper on IgdbClient.
+    const replay = Reflect.get(client, QUERY_REPLAY) as (
+        target: object,
+        mode: 'query' | 'count',
+        opts?: RequestOptions,
+    ) => Promise<T>
+    return replay(preview, mode, requestOptions)
+}
+
+/** A ViteHub-native, reusable, immutable IGDB query returning `[error, data]` tuples. */
+export class ViteHubIgdbQuery<
+    E extends Endpoint,
+    Selection extends string = 'id',
+    Excluded extends string = never,
+> implements PromiseLike<IgdbResult<QueryResult<E, Selection, Excluded>[]>> {
+    readonly #endpoint: E
+    readonly #preview: IgdbQuery<E, Selection, Excluded>
+    readonly #cache: NormalizedCacheOptions | undefined
+    readonly #runtime: ExecutionRuntime
+    readonly #limit: number | undefined
+    readonly #offset: number | undefined
+
+    /** @internal */
+    constructor(
+        endpoint: E,
+        preview: IgdbQuery<E, Selection, Excluded>,
         cache: NormalizedCacheOptions | undefined,
-        endpoint: Endpoint | 'multiquery',
-        mode: 'query' | 'count' | 'multiquery',
-        queryText: string,
-        keyPrefix: string,
-        invoke: (client: IgdbClient, opts: RequestOptions | undefined) => Promise<T>,
-        requestOptions?: RequestOptions,
-    ): Promise<IgdbResult<T>> {
-        if (requestOptions?.signal?.aborted) {
-            return [igdbErrors.IGDB_ABORTED({ phase: 'request' }), undefined]
+        runtime: ExecutionRuntime,
+        limit?: number,
+        offset?: number,
+    ) {
+        this.#endpoint = endpoint
+        this.#preview = preview
+        this.#cache = cache
+        this.#runtime = runtime
+        this.#limit = limit
+        this.#offset = offset
+        viteHubQueryPreviews.set(this, preview)
+    }
+
+    /** Replace the selected fields. Dotted paths expand related records. */
+    fields<const P extends readonly [string, ...string[]]>(
+        ...paths: P & ValidateFields<E, P>
+    ): ViteHubIgdbQuery<E, P[number], Excluded> {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Paths are already validated by ValidateFields at the public boundary.
+        const target = this.#preview as unknown as {
+            fields(...args: readonly string[]): IgdbQuery<E, P[number], Excluded>
         }
+        return this.#derive<P[number]>(target.fields(...paths))
+    }
 
-        const plan = resolveExecution(options)
-        if (plan.mode === 'unconfigured') {
-            return [igdbErrors.IGDB_CONFIG_MISSING(plan.envKey === undefined ? {} : { envKey: plan.envKey }), undefined]
+    /** Exclude specific non-wildcard fields from the response, typically with `.fields('*')`. */
+    exclude<const P extends readonly [string, ...string[]]>(
+        ...paths: P & ValidateExcludeFields<E, P>
+    ): ViteHubIgdbQuery<E, Selection, P[number]> {
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Paths are already validated by ValidateExcludeFields at the public boundary.
+        const target = this.#preview as unknown as {
+            exclude(...args: readonly string[]): IgdbQuery<E, Selection, P[number]>
         }
+        return this.#derive<Selection, P[number]>(target.exclude(...paths))
+    }
 
-        if (plan.mode === 'live' && cache !== undefined) {
-            return executeCached(
-                cache,
-                endpoint,
-                mode,
-                queryText,
-                (sharedOptions) => invoke(getLiveClient(plan), sharedOptions),
-                requestOptions,
-                `${cacheBasePrefix}${keyPrefix}`,
-            )
+    /** Replace the filter. Returning `undefined` removes the existing filter. */
+    where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): ViteHubIgdbQuery<E, Selection, Excluded> {
+        return this.#derive(this.#preview.where(callback))
+    }
+
+    /** Replace the sort with one field expression. */
+    orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): ViteHubIgdbQuery<E, Selection, Excluded> {
+        return this.#derive(this.#preview.orderBy(callback))
+    }
+
+    /** Search by name on an endpoint that supports IGDB search. */
+    search(text: Parameters<IgdbQuery<E>['search']>[0]): ViteHubIgdbQuery<E, Selection, Excluded> {
+        return this.#derive(this.#preview.search(text))
+    }
+
+    /** Set the page size, from 1 to 500. */
+    limit(count: number): ViteHubIgdbQuery<E, Selection, Excluded> {
+        return new ViteHubIgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            this.#preview.limit(count),
+            this.#cache,
+            this.#runtime,
+            count,
+            this.#offset,
+        )
+    }
+
+    /** Set the zero-based page offset. */
+    offset(count: number): ViteHubIgdbQuery<E, Selection, Excluded> {
+        return new ViteHubIgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            this.#preview.offset(count),
+            this.#cache,
+            this.#runtime,
+            this.#limit,
+            count,
+        )
+    }
+
+    /**
+     * Cache live results with `vite-hub/cache` (requires a Nitro server).
+     * Emulator and unconfigured calls bypass the cache. Pass `false` to clear caching on a derived query.
+     */
+    cache(options: IgdbCacheOptions | false): ViteHubIgdbQuery<E, Selection, Excluded> {
+        return new ViteHubIgdbQuery<E, Selection, Excluded>(
+            this.#endpoint,
+            this.#preview,
+            options === false ? undefined : normalizeCacheOptions(options),
+            this.#runtime,
+            this.#limit,
+            this.#offset,
+        )
+    }
+
+    /** Serialize the APICalypse request body synchronously without I/O. */
+    build(): string {
+        return this.#preview.build()
+    }
+
+    /** Serialize the APICalypse body for `POST /v4/{endpoint}/count` synchronously without I/O. */
+    buildCount(): string {
+        return this.#preview.buildCount()
+    }
+
+    /** Count matching records via `POST /v4/{endpoint}/count` and return `[error, count]`. */
+    async count(options?: RequestOptions): Promise<IgdbResult<number>> {
+        if (this.#endpoint === 'search') {
+            typeError('The IGDB search endpoint does not support count().')
         }
+        if (options?.timeout !== undefined) validateTimeout(options.timeout)
+        return this.#runtime.runOperation(
+            this.#cache,
+            this.#endpoint,
+            'count',
+            this.#preview.buildCount(),
+            `${this.#endpoint}/count`,
+            (client, opts) => replayCoreQuery<number>(client, this.#preview, 'count', opts),
+            options,
+        )
+    }
 
-        const client =
-            plan.mode === 'emulator'
-                ? getEmulatorClient(plan.emulator ?? (await getOrCreateEmulator()))
-                : getLiveClient(plan)
+    /** Execute the query and return a ViteHub `[error, data]` Result tuple. */
+    async execute(options?: RequestOptions): Promise<IgdbResult<QueryResult<E, Selection, Excluded>[]>> {
+        if (options?.timeout !== undefined) validateTimeout(options.timeout)
+        return this.#runtime.runOperation(
+            this.#cache,
+            this.#endpoint,
+            'query',
+            this.#preview.build(),
+            this.#endpoint,
+            (client, opts) =>
+                replayCoreQuery<QueryResult<E, Selection, Excluded>[]>(client, this.#preview, 'query', opts),
+            options,
+        )
+    }
 
-        try {
-            const data = await invoke(client, requestOptions)
-            return [undefined, data]
-        } catch (error) {
-            return [mapIgdbError(error), undefined]
+    /**
+     * Iterate through pages sequentially, yielding `[error, page]` tuples.
+     * Stops after yielding a non-empty error tuple, an empty page, a short page, or `maxPages`.
+     */
+    paginate(
+        options?: PaginateOptions,
+    ): AsyncGenerator<IgdbResult<QueryResult<E, Selection, Excluded>[]>, void, undefined> {
+        if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+            typeError('paginate() options must be an object.')
+        }
+        const pageSize = options?.pageSize ?? this.#limit ?? 500
+        if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500) {
+            throw new RangeError('pageSize must be an integer from 1 to 500.')
+        }
+        const maxPages = options?.maxPages
+        if (maxPages !== undefined && (!Number.isSafeInteger(maxPages) || maxPages < 1)) {
+            throw new RangeError('maxPages must be a positive safe integer.')
+        }
+        if (options?.timeout !== undefined) validateTimeout(options.timeout)
+        let requestOptions: RequestOptions | undefined
+        if (options !== undefined) {
+            const { pageSize: _ps, maxPages: _mp, ...rest } = options
+            requestOptions = rest
+        }
+        return this.#paginatePages(pageSize, maxPages, requestOptions)
+    }
+
+    async *#paginatePages(
+        pageSize: number,
+        maxPages: number | undefined,
+        requestOptions: RequestOptions | undefined,
+    ): AsyncGenerator<IgdbResult<QueryResult<E, Selection, Excluded>[]>, void, undefined> {
+        let offset = this.#offset ?? 0
+        const pageLimit = maxPages ?? Number.POSITIVE_INFINITY
+        for (let pageIndex = 0; pageIndex < pageLimit; pageIndex += 1) {
+            const pageQuery =
+                offset === 0 && this.#offset === undefined ? this.limit(pageSize) : this.limit(pageSize).offset(offset)
+            // oxlint-disable-next-line no-await-in-loop -- Pagination fetches pages sequentially until exhausted.
+            const result = await pageQuery.execute(requestOptions)
+            if (result[0]) {
+                yield result
+                return
+            }
+            const page = result[1]
+            if (page.length === 0) break
+            yield result
+            if (page.length < pageSize) break
+            if (offset > Number.MAX_SAFE_INTEGER - pageSize) break
+            offset += pageSize
         }
     }
 
-    const queryExecutor = {
-        execute<E extends Endpoint>(
-            endpoint: E,
-            query: { build(): string },
-            clauses: QueryClauses<E>,
-            requestOptions?: RequestOptions,
-        ): Promise<IgdbResult<unknown[]>> {
-            return runOperation(
-                clauses.cache,
-                endpoint,
-                'query',
-                query.build(),
-                endpoint,
-                (client, opts) => replayQuery(client, endpoint, clauses).execute(opts),
-                requestOptions,
-            )
-        },
-        count<E extends Endpoint>(
-            endpoint: E,
-            query: { buildCount(): string },
-            clauses: QueryClauses<E>,
-            requestOptions?: RequestOptions,
-        ): Promise<IgdbResult<number>> {
-            return runOperation(
-                clauses.cache,
-                endpoint,
-                'count',
-                query.buildCount(),
-                `${endpoint}/count`,
-                (client, opts) => replayQuery(client, endpoint, clauses).count(opts),
-                requestOptions,
-            )
-        },
+    /** Execute for await and Promise-compatible consumption, returning `[error, data]`. */
+    // oxlint-disable-next-line unicorn/no-thenable -- Queries intentionally implement PromiseLike for direct await.
+    then<TResult1 = IgdbResult<QueryResult<E, Selection, Excluded>[]>, TResult2 = never>(
+        onFulfilled?:
+            | ((value: IgdbResult<QueryResult<E, Selection, Excluded>[]>) => TResult1 | PromiseLike<TResult1>)
+            | null,
+        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ): Promise<TResult1 | TResult2> {
+        return this.execute().then(onFulfilled, onRejected)
     }
 
-    function executeMultiQuery<Result extends Record<string, unknown>>(
-        preview: IgdbMultiQuery<Result>,
-        cache: NormalizedCacheOptions | undefined,
-        requestOptions?: RequestOptions,
-    ): Promise<IgdbResult<Result>> {
-        return runOperation(
-            cache,
+    #derive<NextSelection extends string = Selection, NextExcluded extends string = Excluded>(
+        preview: IgdbQuery<E, NextSelection, NextExcluded>,
+    ): ViteHubIgdbQuery<E, NextSelection, NextExcluded> {
+        return new ViteHubIgdbQuery<E, NextSelection, NextExcluded>(
+            this.#endpoint,
+            preview,
+            this.#cache,
+            this.#runtime,
+            this.#limit,
+            this.#offset,
+        )
+    }
+}
+
+/** A ViteHub-native, reusable, immutable IGDB `/multiquery` batch returning `[error, data]` tuples. */
+export class ViteHubIgdbMultiQuery<Result extends Record<string, unknown>> implements PromiseLike<IgdbResult<Result>> {
+    readonly #preview: IgdbMultiQuery<Result>
+    readonly #cache: NormalizedCacheOptions | undefined
+    readonly #runtime: ExecutionRuntime
+
+    /** @internal */
+    constructor(preview: IgdbMultiQuery<Result>, cache: NormalizedCacheOptions | undefined, runtime: ExecutionRuntime) {
+        this.#preview = preview
+        this.#cache = cache
+        this.#runtime = runtime
+    }
+
+    /** Cache live multiquery results with `vite-hub/cache`, keyed by the `.build()` body. */
+    cache(options: IgdbCacheOptions | false): ViteHubIgdbMultiQuery<Result> {
+        return new ViteHubIgdbMultiQuery<Result>(
+            this.#preview,
+            options === false ? undefined : normalizeCacheOptions(options),
+            this.#runtime,
+        )
+    }
+
+    /** Serialize the APICalypse `/multiquery` body synchronously. */
+    build(): string {
+        return this.#preview.build()
+    }
+
+    /** Execute the multiquery and return a ViteHub `[error, data]` Result tuple. */
+    async execute(options?: RequestOptions): Promise<IgdbResult<Result>> {
+        if (options?.timeout !== undefined) validateTimeout(options.timeout)
+        return this.#runtime.runOperation(
+            this.#cache,
             'multiquery',
             'multiquery',
-            preview.build(),
+            this.#preview.build(),
             'multiquery',
             (client, opts) => {
                 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Internal symbol-keyed replay helper on IgdbClient.
@@ -795,39 +702,70 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
                     target: object,
                     requestOptions?: RequestOptions,
                 ) => Promise<Result>
-                return replay(preview, opts)
+                return replay(this.#preview, opts)
             },
-            requestOptions,
+            options,
         )
     }
 
-    return {
-        query<E extends Endpoint>(endpoint: E): ViteHubIgdbQuery<E> {
-            const preview = inertPreviewClient.query(endpoint)
-            return new ViteHubIgdbQuery<E>(endpoint, preview, {}, queryExecutor)
-        },
-        multiquery<Entries extends Record<string, MultiQueryEntry>>(
-            callback: (q: ViteHubMultiqueryBuilder) => Entries,
-        ): ViteHubIgdbMultiQuery<MultiQueryResult<Entries>> {
-            if (typeof callback !== 'function') {
-                typeError('multiquery() expects a builder callback function.')
-            }
-            const preview = inertPreviewClient.multiquery((q) => {
-                const wrapped = Object.assign(<E extends Endpoint>(endpoint: E): IgdbSubQuery<E> => q(endpoint), {
-                    from<E extends Endpoint, Selection extends string, Excluded extends string>(
-                        source: IgdbQuery<E, Selection, Excluded> | ViteHubIgdbQuery<E, Selection, Excluded>,
-                    ): IgdbSubQuery<E, Selection, Excluded> {
-                        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Unwrapping stored preview preserves query type parameters.
-                        const raw = (viteHubQueryPreviews.get(source) ?? source) as IgdbQuery<E, Selection, Excluded>
-                        return q.from(raw)
-                    },
-                })
-                return callback(wrapped)
-            })
-            return new ViteHubIgdbMultiQuery<MultiQueryResult<Entries>>(preview, undefined, executeMultiQuery)
-        },
-        mode(): IgdbMode {
-            return resolveExecution(options).mode
-        },
+    /** Execute for `await` and Promise-compatible consumption, returning `[error, data]`. */
+    // oxlint-disable-next-line unicorn/no-thenable -- MultiQueries intentionally implement PromiseLike for direct await.
+    then<TResult1 = IgdbResult<Result>, TResult2 = never>(
+        onFulfilled?: ((value: IgdbResult<Result>) => TResult1 | PromiseLike<TResult1>) | null,
+        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ): Promise<TResult1 | TResult2> {
+        return this.execute().then(onFulfilled, onRejected)
     }
+}
+
+/**
+ * Create a ViteHub-native IGDB query for an endpoint, returning `[error, data]` Result tuples.
+ * Synchronous and stateless across requests (`workerd`-safe): resolves `useServerEnv()`,
+ * `SecretEnv.unseal()`, `vite-hub/kv` token caching, and emulator selection at execution time.
+ */
+export function useIgdbQuery<E extends Endpoint>(endpoint: E, options: ViteHubIgdbOptions = {}): ViteHubIgdbQuery<E> {
+    validateViteHubOptions(options)
+    const preview = inertPreviewClient.query(endpoint)
+    return new ViteHubIgdbQuery<E>(endpoint, preview, undefined, createExecutionRuntime(options))
+}
+
+/**
+ * Batch up to 10 sub-queries into a single `POST /v4/multiquery` request returning `[error, data]`.
+ *
+ * @see https://api-docs.igdb.com/#multi-query
+ */
+export function useIgdbMultiquery<Entries extends Record<string, MultiQueryEntry>>(
+    callback: (q: ViteHubMultiqueryBuilder) => Entries,
+    options: ViteHubIgdbOptions = {},
+): ViteHubIgdbMultiQuery<MultiQueryResult<Entries>> {
+    validateViteHubOptions(options)
+    if (typeof callback !== 'function') {
+        typeError('useIgdbMultiquery() expects a builder callback function.')
+    }
+    const preview = inertPreviewClient.multiquery((q) => {
+        const wrapped = Object.assign(<E extends Endpoint>(endpoint: E): IgdbSubQuery<E> => q(endpoint), {
+            from<E extends Endpoint, Selection extends string, Excluded extends string>(
+                source: IgdbQuery<E, Selection, Excluded> | ViteHubIgdbQuery<E, Selection, Excluded>,
+            ): IgdbSubQuery<E, Selection, Excluded> {
+                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Unwrapping stored preview preserves query type parameters.
+                const raw = (viteHubQueryPreviews.get(source) ?? source) as IgdbQuery<E, Selection, Excluded>
+                return q.from(raw)
+            },
+        })
+        return callback(wrapped)
+    })
+    return new ViteHubIgdbMultiQuery<MultiQueryResult<Entries>>(preview, undefined, createExecutionRuntime(options))
+}
+
+/**
+ * Report which source would answer a query executed now, using the same resolution as query execution:
+ * - `'live'`: the IGDB API with the resolved Twitch credentials
+ * - `'emulator'`: `@liry24/igdb/emulator`
+ * - `'unconfigured'`: queries return `IGDB_CONFIG_MISSING`
+ *
+ * Synchronous and free of network I/O. Reads `useServerEnv()`, so call it where a query would run.
+ */
+export function useIgdbMode(options: ViteHubIgdbOptions = {}): IgdbMode {
+    validateViteHubOptions(options)
+    return resolveExecution(options).mode
 }

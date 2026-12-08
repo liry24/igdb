@@ -30,20 +30,6 @@ export {
     type Predicate,
     type StringMatchOptions,
 } from './expressions.js'
-export type { IgdbQuery, PaginateOptions } from './query.js'
-export type * from './schema.js'
-export {
-    createMemoryTokenCache,
-    getIgdbAccessToken,
-    type GetIgdbAccessTokenOptions,
-    type IgdbClientOptions,
-    type IgdbRateLimitOptions,
-    type IgdbRetryContext,
-    type IgdbToken,
-    type IgdbTokenCache,
-    type RequestOptions,
-} from './transport.js'
-export type { EndpointFields, QueryResult, ValidateExcludeFields, ValidateFields } from './types.js'
 export type {
     IgdbCountSubQuery,
     IgdbMultiQuery,
@@ -52,5 +38,19 @@ export type {
     MultiQueryEntry,
     MultiQueryResult,
 } from './multiquery.js'
-export type { IgdbWebhook, IgdbWebhookMethod, IgdbWebhooksClient, RegisterWebhookOptions } from './webhooks-client.js'
-export type { IgdbDataDumpDetail, IgdbDataDumpSummary, IgdbDumpsClient } from './dumps.js'
+export type { IgdbQuery, PaginateOptions } from './query.js'
+export type * from './schema.js'
+export {
+    createMemoryTokenCache,
+    createRateLimiter,
+    getIgdbAccessToken,
+    type GetIgdbAccessTokenOptions,
+    type IgdbClientOptions,
+    type IgdbRateLimiter,
+    type IgdbRateLimitOptions,
+    type IgdbRetryContext,
+    type IgdbToken,
+    type IgdbTokenCache,
+    type RequestOptions,
+} from './transport.js'
+export type { EndpointFields, QueryResult, ValidateExcludeFields, ValidateFields } from './types.js'

@@ -2,6 +2,13 @@ import type { EmulatorExecutor, IgdbEmulator, QueryPlan } from './emulator-bridg
 import { IgdbError, invalidResponse, typeError, type IgdbErrorPhase } from './errors.js'
 
 const EMULATOR_TRANSPORT: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/emulator-transport')
+const RATE_LIMITER_ACQUIRE: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/rate-limiter')
+declare const rateLimiterBrand: unique symbol
+
+/** Opaque client-side rate limiter created by `createRateLimiter()`. */
+export interface IgdbRateLimiter {
+    readonly [rateLimiterBrand]: true
+}
 const MAX_MEMORY_CACHE_ENTRIES = 64
 
 export interface IgdbToken {
@@ -65,8 +72,8 @@ interface IgdbHttpTransportOptions {
     retryDelay?: number | ((context: IgdbRetryContext) => number) | undefined
     /** HTTP status codes eligible for retry. Default: `[408, 409, 425, 429, 500, 502, 503, 504]`. */
     retryStatusCodes?: readonly number[] | undefined
-    /** Opt-in client-side rate limiter (`true` uses IGDB's 4 req/s & 8 concurrent limits). Default: `false`. */
-    rateLimit?: boolean | IgdbRateLimitOptions | undefined
+    /** Opt-in client-side rate limiter created via `createRateLimiter()`. Default: `false`. */
+    rateLimit?: IgdbRateLimiter | false | undefined
     fetch?: typeof globalThis.fetch | undefined
     emulator?: never
 }
@@ -303,18 +310,21 @@ function sleepWithBudget(ms: number, budget: Deadline): Promise<void> {
     })
 }
 
-interface RateLimiter {
-    acquire(budget: Deadline): Promise<() => void>
-}
+type RateLimiterAcquire = (budget: Deadline) => Promise<() => void>
 
-/** @internal */
-export function createRateLimiter(option: boolean | IgdbRateLimitOptions | undefined): RateLimiter | undefined {
-    if (option === undefined || option === false) return undefined
-    if (option !== true && (typeof option !== 'object' || option === null || Array.isArray(option))) {
-        typeError('rateLimit must be a boolean or an options object.')
+/**
+ * Create an opt-in client-side rate limiter matching IGDB's API limits
+ * (default: 4 requests/second and 8 concurrent in-flight requests).
+ *
+ * Pass the returned instance to `createIgdbClient({ ..., rateLimit: createRateLimiter() })`
+ * or `useIgdbQuery('games', { rateLimit: createRateLimiter() })`.
+ */
+export function createRateLimiter(options?: IgdbRateLimitOptions): IgdbRateLimiter {
+    if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+        typeError('createRateLimiter() options must be an object.')
     }
-    const maxPerSecond = option === true ? 4 : (option.maxPerSecond ?? 4)
-    const maxConcurrent = option === true ? 8 : (option.maxConcurrent ?? 8)
+    const maxPerSecond = options?.maxPerSecond ?? 4
+    const maxConcurrent = options?.maxConcurrent ?? 8
     if (typeof maxPerSecond !== 'number' || !Number.isSafeInteger(maxPerSecond) || maxPerSecond < 1) {
         typeError('rateLimit.maxPerSecond must be a positive safe integer.')
     }
@@ -334,55 +344,69 @@ export function createRateLimiter(option: boolean | IgdbRateLimitOptions | undef
         }
     }
 
-    return {
-        async acquire(budget: Deadline): Promise<() => void> {
-            let acquired = false
-            try {
-                for (;;) {
-                    if (budget.signal.aborted) throw budget.error('request')
-                    if (active >= maxConcurrent) {
-                        // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits sequentially for a free concurrency slot.
-                        await new Promise<void>((resolve, reject) => {
-                            const onAbort = (): void => {
-                                const idx = waiters.indexOf(onWake)
-                                if (idx !== -1) waiters.splice(idx, 1)
-                                reject(budget.error('request'))
-                            }
-                            const onWake = (): void => {
-                                budget.signal.removeEventListener('abort', onAbort)
-                                resolve()
-                            }
-                            waiters.push(onWake)
-                            budget.signal.addEventListener('abort', onAbort, { once: true })
-                        })
-                        continue
-                    }
-                    const now = monotonicNow()
-                    while (timestamps.length > 0 && now - timestamps[0]! >= windowMs) {
-                        timestamps.shift()
-                    }
-                    if (timestamps.length >= maxPerSecond) {
-                        const waitMs = Math.max(1, Math.ceil(windowMs - (now - timestamps[0]!)))
-                        // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits for the sliding window to advance.
-                        await sleepWithBudget(waitMs, budget)
-                        continue
-                    }
-                    timestamps.push(now)
-                    active += 1
-                    acquired = true
-                    let released = false
-                    return () => {
-                        if (released) return
-                        released = true
-                        active -= 1
-                        wake()
-                    }
+    const acquire: RateLimiterAcquire = async (budget: Deadline): Promise<() => void> => {
+        let acquired = false
+        try {
+            for (;;) {
+                if (budget.signal.aborted) throw budget.error('request')
+                if (active >= maxConcurrent) {
+                    // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits sequentially for a free concurrency slot.
+                    await new Promise<void>((resolve, reject) => {
+                        const onAbort = (): void => {
+                            const idx = waiters.indexOf(onWake)
+                            if (idx !== -1) waiters.splice(idx, 1)
+                            reject(budget.error('request'))
+                        }
+                        const onWake = (): void => {
+                            budget.signal.removeEventListener('abort', onAbort)
+                            resolve()
+                        }
+                        waiters.push(onWake)
+                        budget.signal.addEventListener('abort', onAbort, { once: true })
+                    })
+                    continue
                 }
-            } finally {
-                if (!acquired) wake()
+                const now = monotonicNow()
+                while (timestamps.length > 0 && now - timestamps[0]! >= windowMs) {
+                    timestamps.shift()
+                }
+                if (timestamps.length >= maxPerSecond) {
+                    const waitMs = Math.max(1, Math.ceil(windowMs - (now - timestamps[0]!)))
+                    // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits for the sliding window to advance.
+                    await sleepWithBudget(waitMs, budget)
+                    continue
+                }
+                timestamps.push(now)
+                active += 1
+                acquired = true
+                let released = false
+                return () => {
+                    if (released) return
+                    released = true
+                    active -= 1
+                    wake()
+                }
             }
-        },
+        } finally {
+            if (!acquired) wake()
+        }
     }
+
+    const limiter = {}
+    Object.defineProperty(limiter, RATE_LIMITER_ACQUIRE, { value: acquire })
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Opaque brand backed by a non-enumerable symbol.
+    return Object.freeze(limiter) as IgdbRateLimiter
+}
+
+function resolveRateLimiter(option: IgdbRateLimiter | false | undefined): RateLimiterAcquire | undefined {
+    if (option === undefined || option === false) return undefined
+    const acquire: unknown =
+        typeof option === 'object' && option !== null ? Reflect.get(option, RATE_LIMITER_ACQUIRE) : undefined
+    if (typeof acquire !== 'function') {
+        typeError('rateLimit must be false or created with createRateLimiter().')
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only createRateLimiter() attaches this symbol-keyed acquire function.
+    return acquire as RateLimiterAcquire
 }
 
 function isTokenCache(value: unknown): value is IgdbTokenCache {
@@ -706,7 +730,7 @@ export function createTransport(options: IgdbClientOptions): Transport {
     const defaultRetry = normalizeRetry(options.retry)
     const defaultRetryDelay = validateRetryDelay(options.retryDelay)
     const defaultRetryStatusCodes = normalizeRetryStatusCodes(options.retryStatusCodes)
-    const rateLimiter = createRateLimiter(options.rateLimit)
+    const acquireRateLimit = resolveRateLimiter(options.rateLimit)
     const configuredFetch = options.fetch
     const defaultFetch = configuredFetch ?? globalThis.fetch
     const tokenCache =
@@ -886,7 +910,7 @@ export function createTransport(options: IgdbClientOptions): Transport {
                 const token = await getToken(budget, staleAccessToken)
                 staleAccessToken = undefined
                 // oxlint-disable-next-line no-await-in-loop -- Rate limiting must gate each attempt sequentially.
-                const release = rateLimiter ? await rateLimiter.acquire(budget) : undefined
+                const release = acquireRateLimit ? await acquireRateLimit(budget) : undefined
                 try {
                     try {
                         // oxlint-disable-next-line no-await-in-loop -- Request attempt runs inside retry loop.

@@ -9,13 +9,14 @@ import {
     createKvTokenCache,
     igdbEnv,
     igdbErrors,
-    useIgdb,
+    useIgdbMode,
+    useIgdbMultiquery,
+    useIgdbQuery,
     type IgdbCacheOptions,
     type IgdbCacheTagContext,
     type IgdbMode,
     type IgdbResult,
     type IgdbResultError,
-    type ViteHubIgdbClient,
 } from '../src/vitehub.js'
 
 // 1. igdbEnv() is directly assignable to ViteHub's vitehub({ env: { server: ... } })
@@ -29,16 +30,16 @@ export const envConfig: NonNullable<ViteHubOptions['env']> = {
 // 2. Real vite-hub/kv (`KVStorage`) is directly assignable to createKvTokenCache() and useIgdb()
 const kvCache = createKvTokenCache({ kv })
 expectTypeOf(kvCache).toMatchTypeOf<IgdbTokenCache>()
-export const clientWithRealKv: ViteHubIgdbClient = useIgdb({ kv })
+export const queryWithRealKv = useIgdbQuery('games', { kv })
 
 // 3. Real SecretEnv from vite-hub/env is directly assignable to clientSecret / accessToken
 declare const sealedSecret: SecretEnv
-const clientWithSecret = useIgdb({ clientId: 'id', clientSecret: sealedSecret })
-export const clientWithToken: ViteHubIgdbClient = useIgdb({ clientId: 'id', accessToken: sealedSecret })
+const queryWithSecret = useIgdbQuery('games', { clientId: 'id', clientSecret: sealedSecret })
+export const modeWithToken = useIgdbMode({ clientId: 'id', accessToken: sealedSecret })
+export const mqWithRealKv = useIgdbMultiquery((q) => ({ total: q('games').count() }), { kv })
 
 // 4. Query projections & Result tuple narrowing match vite-hub/runtime ResultError / toResponse()
-const query = clientWithSecret
-    .query('games')
+const query = queryWithSecret
     .fields('name', 'cover.image_id')
     .where((g) => gte(g.rating, 80))
     .limit(5)
@@ -71,7 +72,7 @@ if (error) {
 }
 
 // 5. mode() reports the answering source synchronously
-expectTypeOf(clientWithSecret.mode()).toEqualTypeOf<IgdbMode>()
+expectTypeOf(useIgdbMode({ clientId: 'id', clientSecret: sealedSecret })).toEqualTypeOf<IgdbMode>()
 expectTypeOf<IgdbMode>().toEqualTypeOf<'live' | 'emulator' | 'unconfigured'>()
 
 // 6. cache() keeps the query and Result types
@@ -93,10 +94,10 @@ query.cache({ staleIfError: 60 })
 clientWithSecret.query('not_an_endpoint')
 
 // @ts-expect-error Unknown nested fields are rejected.
-clientWithSecret.query('games').fields('cover.not_a_field')
+queryWithSecret.fields('cover.not_a_field')
 
 // @ts-expect-error Invalid comparison value types are rejected.
-clientWithSecret.query('games').where((g) => eq(g.rating, '80'))
+queryWithSecret.where((g) => eq(g.rating, '80'))
 
 // @ts-expect-error Non-searchable endpoints reject search().
 clientWithSecret.query('covers').search('zelda')

@@ -4,12 +4,13 @@ Type-safe, zero-dependency IGDB API v4 client for Node.js, Bun, Deno, Cloudflare
 
 | Entrypoint              | Purpose                                                                                   | Browser-safe                 |
 | ----------------------- | ----------------------------------------------------------------------------------------- | ---------------------------- |
-| `@liry24/igdb`          | Client, APICalypse query builder, `multiquery`, `webhooks`, `dumps`, `getIgdbAccessToken` | Server only (credentials)    |
+| `@liry24/igdb`          | Client, APICalypse query builder, `multiquery`, `createRateLimiter`, `getIgdbAccessToken` | Server only (credentials)    |
 | `@liry24/igdb/images`   | IGDB image CDN URL builder (`igdbImageUrl`)                                               | Yes (zero imports)           |
 | `@liry24/igdb/tags`     | 32-bit Tag Number encoder/decoder (`encodeTagNumber`, `decodeTagNumber`)                  | Yes (zero imports)           |
-| `@liry24/igdb/webhooks` | Constant-time webhook receiver verification (`verifyWebhookRequest`)                      | Edge / Server (zero imports) |
+| `@liry24/igdb/webhooks` | Webhook management (`createIgdbWebhooks`) & verification (`verifyWebhookRequest`)         | Edge / Server (zero imports) |
+| `@liry24/igdb/dumps`    | IGDB Data Partner CSV Dumps API (`createIgdbDumps`)                                       | Server only (zero imports)   |
 | `@liry24/igdb/emulator` | In-memory IGDB emulator with built-in fixtures (`createIgdbEmulator`)                     | Yes                          |
-| `@liry24/igdb/vitehub`  | ViteHub integration (`igdbEnv`, `useIgdb`, KV token cache, `.cache()`)                    | Server (ViteHub)             |
+| `@liry24/igdb/vitehub`  | ViteHub integration (`igdbEnv`, `useIgdbQuery`, `useIgdbMultiquery`, `useIgdbMode`, KV)   | Server (ViteHub)             |
 | `@liry24/igdb/testing`  | Global emulator override for ViteHub tests (`setIgdbEmulator`)                            | Test                         |
 
 ## Install
@@ -99,16 +100,16 @@ for await (const page of igdb.query('games').fields('id', 'name').paginate({ pag
 
 `createIgdbClient()` options follow `ofetch` conventions:
 
-| Option             | Default                                    | Description                                                                                      |
-| ------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| `timeout`          | `10_000`                                   | Total request timeout in ms (including auth and retries).                                        |
-| `baseURL`          | `https://api.igdb.com/v4`                  | Custom IGDB v4 base URL (for example a proxy).                                                   |
-| `retry`            | `false`                                    | Retry attempts for transient HTTP errors (`number \| false`).                                    |
-| `retryDelay`       | `0`                                        | Delay in ms or `(context) => number` callback.                                                   |
-| `retryStatusCodes` | `[408, 409, 425, 429, 500, 502, 503, 504]` | HTTP status codes eligible for retry.                                                            |
-| `rateLimit`        | `false`                                    | `true` enforces IGDB's 4 req/s & 8 concurrent limits, or pass `{ maxPerSecond, maxConcurrent }`. |
-| `tokenCache`       | built-in                                   | Custom `IgdbTokenCache` or `createMemoryTokenCache()` (`clientSecret` mode).                     |
-| `fetch`            | `globalThis.fetch`                         | Custom `fetch` implementation.                                                                   |
+| Option             | Default                                    | Description                                                                                                  |
+| ------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `timeout`          | `10_000`                                   | Total request timeout in ms (including auth and retries).                                                    |
+| `baseURL`          | `https://api.igdb.com/v4`                  | Custom IGDB v4 base URL (for example a proxy).                                                               |
+| `retry`            | `false`                                    | Retry attempts for transient HTTP errors (`number \| false`).                                                |
+| `retryDelay`       | `0`                                        | Delay in ms or `(context) => number` callback.                                                               |
+| `retryStatusCodes` | `[408, 409, 425, 429, 500, 502, 503, 504]` | HTTP status codes eligible for retry.                                                                        |
+| `rateLimit`        | `false`                                    | Pass `createRateLimiter()` (4 req/s & 8 concurrent) or `createRateLimiter({ maxPerSecond, maxConcurrent })`. |
+| `tokenCache`       | built-in                                   | Custom `IgdbTokenCache` or `createMemoryTokenCache()` (`clientSecret` mode).                                 |
+| `fetch`            | `globalThis.fetch`                         | Custom `fetch` implementation.                                                                               |
 
 On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests.
 
@@ -154,12 +155,15 @@ const shooterTag = encodeTagNumber('genre', 5) // 268435461
 decodeTagNumber(shooterTag) // { type: 'genre', typeId: 1, id: 5 }
 ```
 
-### Webhooks (`client.webhooks` & `@liry24/igdb/webhooks`)
+### Webhooks (`@liry24/igdb/webhooks`)
 
-Manage webhooks via `igdb.webhooks.register()`, `list()`, `get()`, `delete()`, and `test()`, and verify incoming deliveries with the zero-import `@liry24/igdb/webhooks` subpath:
+Manage webhooks with `createIgdbWebhooks(igdb)` (`register`, `list`, `get`, `delete`, `test`) and verify incoming deliveries with `verifyWebhookRequest()` from the zero-import `@liry24/igdb/webhooks` subpath:
 
 ```ts
-import { verifyWebhookRequest } from '@liry24/igdb/webhooks'
+import { createIgdbWebhooks, verifyWebhookRequest } from '@liry24/igdb/webhooks'
+
+const webhooks = createIgdbWebhooks(igdb)
+const registered = await webhooks.list()
 
 const result = await verifyWebhookRequest(request, { secret: process.env.IGDB_WEBHOOK_SECRET! })
 if (!result.ok) return new Response('Unauthorized', { status: 401 })
@@ -167,13 +171,16 @@ if (!result.ok) return new Response('Unauthorized', { status: 401 })
 console.log(result.event.endpoint, result.event.operation, result.event.payload)
 ```
 
-### Data Dumps (`client.dumps`)
+### Data Dumps (`@liry24/igdb/dumps`)
 
-Access daily CSV Data Dumps (exclusively available to IGDB Data Partners):
+Access daily CSV Data Dumps (exclusively available to IGDB Data Partners) from `@liry24/igdb/dumps`:
 
 ```ts
-const dumps = await igdb.dumps.list()
-const gamesDump = await igdb.dumps.get('games')
+import { createIgdbDumps } from '@liry24/igdb/dumps'
+
+const dumps = createIgdbDumps(igdb)
+const available = await dumps.list()
+const gamesDump = await dumps.get('games')
 ```
 
 ## Emulator & Testing
@@ -208,14 +215,13 @@ vitehub({
 
 ```ts
 // server/api/games.get.ts
-import { useIgdb } from '@liry24/igdb/vitehub'
+import { useIgdbQuery } from '@liry24/igdb/vitehub'
 import { defineEventHandler, getQuery } from 'nitro/h3'
 import { toResponse } from 'vite-hub/runtime'
 
 export default defineEventHandler(async (event) => {
     const q = String(getQuery(event).q ?? '').trim()
-    const [error, games] = await useIgdb()
-        .query('games')
+    const [error, games] = await useIgdbQuery('games')
         .fields('id', 'slug', 'name', 'cover.image_id')
         .search(q)
         .limit(10)
@@ -226,9 +232,9 @@ export default defineEventHandler(async (event) => {
 })
 ```
 
-- **Fallback & mode**: missing credentials return `IGDB_CONFIG_MISSING` (other Server Env errors such as `ENV_REQUIRED_MISSING` are thrown as-is). Pass `emulator: import.meta.dev ? 'fallback' : undefined` or opt into `IGDB_USE_EMULATOR` via `igdbEnv({ emulator: true })`. Inspect the active source with `igdb.mode()` (`'live' | 'emulator' | 'unconfigured'`), or pass `createKvTokenCache()` directly to `createIgdbClient()`.
+- **Fallback & mode**: missing credentials return `IGDB_CONFIG_MISSING` (other Server Env errors such as `ENV_REQUIRED_MISSING` are thrown as-is). Pass `emulator: import.meta.dev ? 'fallback' : undefined` or opt into `IGDB_USE_EMULATOR` via `igdbEnv({ emulator: true })`. Use `useIgdbMultiquery((q) => ({ ... }))` for batched queries, inspect the active source with `useIgdbMode()` (`'live' | 'emulator' | 'unconfigured'`), or pass `createKvTokenCache()` directly to `createIgdbClient()`.
 - **Caching**: `.cache()` requires a Nitro server, shares in-flight requests, serves stored rows on upstream errors within `staleIfError`, supports `tags` (array or `({ endpoint, mode, query }) => ...`), and can be cleared with `.cache(false)`. Emulator and unconfigured calls bypass the cache.
-- **Testing (`@liry24/igdb/testing`)**: install an emulator for all `useIgdb()` calls (bypassing `.cache()`) without `vi.mock()`:
+- **Testing (`@liry24/igdb/testing`)**: install an emulator for all `useIgdbQuery()`, `useIgdbMultiquery()`, and `useIgdbMode()` calls (bypassing `.cache()`) without `vi.mock()`:
 
 ```ts
 import { resetIgdbEmulator, setIgdbEmulator } from '@liry24/igdb/testing'

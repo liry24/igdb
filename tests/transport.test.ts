@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { IgdbError } from '../src/errors.js'
-import { createIgdbClient, getIgdbAccessToken } from '../src/index.js'
+import { createIgdbClient, createRateLimiter, getIgdbAccessToken } from '../src/index.js'
 import {
     createMemoryTokenCache,
     createTransport,
@@ -867,7 +867,7 @@ describe('ofetch-compatible transport options and rateLimit', () => {
         const igdb = createIgdbClient({
             clientId: 'id',
             accessToken: 'token',
-            rateLimit: { maxPerSecond: 100, maxConcurrent: 2 },
+            rateLimit: createRateLimiter({ maxPerSecond: 100, maxConcurrent: 2 }),
             fetch: async () => {
                 current += 1
                 peak = Math.max(peak, current)
@@ -944,7 +944,7 @@ describe('rateLimiter and retry edge cases', () => {
         const igdb = createIgdbClient({
             clientId: 'id',
             accessToken: 'token',
-            rateLimit: { maxPerSecond: 1, maxConcurrent: 1 },
+            rateLimit: createRateLimiter({ maxPerSecond: 1, maxConcurrent: 1 }),
             fetch: async () => {
                 calls += 1
                 await new Promise((resolve) => setTimeout(resolve, 10))
@@ -971,7 +971,7 @@ describe('rateLimiter and retry edge cases', () => {
         const igdb = createIgdbClient({
             clientId: 'id',
             accessToken: 'token',
-            rateLimit: { maxPerSecond: 10, maxConcurrent: 1 },
+            rateLimit: createRateLimiter({ maxPerSecond: 10, maxConcurrent: 1 }),
             retry: 1,
             retryDelay: 80,
             fetch: async () => {
@@ -1023,9 +1023,7 @@ describe('rateLimiter and retry edge cases', () => {
     })
 
     it('rejects non-integer maxPerSecond and non-object rateLimit values', () => {
-        expect(() =>
-            createIgdbClient({ clientId: 'id', accessToken: 'token', rateLimit: { maxPerSecond: 0.5 } }),
-        ).toThrow(TypeError)
+        expect(() => createRateLimiter({ maxPerSecond: 0.5 })).toThrow(TypeError)
         expect(() =>
             createIgdbClient({
                 clientId: 'id',

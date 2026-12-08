@@ -1,7 +1,5 @@
-import { invalidResponse, typeError } from './errors.js'
-import { isKnownEndpoint } from './query-state.js'
-import type { Endpoint } from './schema.js'
-import type { RequestOptions, Transport } from './transport.js'
+import type { Endpoint, IgdbClient, RequestOptions } from './index.js'
+import type { Transport } from './transport.js'
 
 /** IGDB webhook event operation type. */
 export type IgdbWebhookMethod = 'create' | 'update' | 'delete'
@@ -20,7 +18,7 @@ export interface IgdbWebhook {
     readonly number_of_retries?: number
 }
 
-/** Parameters for registering a webhook via `client.webhooks.register()`. */
+/** Parameters for registering a webhook via `createIgdbWebhooks(client).register()`. */
 export interface RegisterWebhookOptions {
     /** Public HTTPS endpoint URL that will receive IGDB webhook POST deliveries (must respond 200 OK within 15s). */
     readonly url: string
@@ -30,7 +28,7 @@ export interface RegisterWebhookOptions {
     readonly secret: string
 }
 
-/** Management interface for IGDB Webhooks (`client.webhooks`). */
+/** Management interface for IGDB Webhooks (`createIgdbWebhooks(client)`). */
 export interface IgdbWebhooksClient {
     /**
      * Register (or reactivate) a webhook on an IGDB endpoint via `POST /v4/{endpoint}/webhooks/`.
@@ -41,14 +39,6 @@ export interface IgdbWebhooksClient {
      * @returns The registered webhook metadata.
      * @throws {TypeError} When `endpoint`, `url`, `method`, or `secret` is invalid.
      * @throws {IgdbError} When authentication or the IGDB API request fails.
-     * @example
-     * ```ts
-     * await igdb.webhooks.register('games', {
-     *   url: 'https://example.com/api/igdb-webhook',
-     *   method: 'update',
-     *   secret: process.env.IGDB_WEBHOOK_SECRET!,
-     * })
-     * ```
      * @see https://api-docs.igdb.com/#webhooks
      */
     register(endpoint: Endpoint, params: RegisterWebhookOptions, options?: RequestOptions): Promise<IgdbWebhook>
@@ -91,7 +81,28 @@ export interface IgdbWebhooksClient {
     test(endpoint: Endpoint, webhookId: number, entityId: number, options?: RequestOptions): Promise<unknown>
 }
 
+interface ClientInternals {
+    readonly transport: Transport
+    readonly isKnownEndpoint: (endpoint: unknown) => endpoint is Endpoint
+    readonly invalidResponse: () => never
+}
+
+const CLIENT_INTERNALS: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/client-internals')
 const VALID_METHODS: ReadonlySet<string> = /* @__PURE__ */ new Set(['create', 'update', 'delete'])
+
+function typeError(message: string): never {
+    throw new TypeError(message)
+}
+
+function resolveClientInternals(client: IgdbClient): ClientInternals {
+    const internals: unknown =
+        typeof client === 'object' && client !== null ? Reflect.get(client, CLIENT_INTERNALS) : undefined
+    if (typeof internals !== 'object' || internals === null) {
+        typeError('Expected an IgdbClient created by createIgdbClient().')
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Attached only by createIgdbClient().
+    return internals as ClientInternals
+}
 
 function hasControlChar(value: string): boolean {
     for (let i = 0; i < value.length; i += 1) {
@@ -104,12 +115,6 @@ function hasControlChar(value: string): boolean {
 function assertPositiveInt(value: number, name: string): void {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
         typeError(`${name} must be a positive safe integer.`)
-    }
-}
-
-function assertWebhookEndpoint(endpoint: Endpoint): void {
-    if (endpoint === 'search' || !isKnownEndpoint(endpoint)) {
-        typeError('Unknown or unsupported IGDB webhook endpoint.')
     }
 }
 
@@ -130,16 +135,40 @@ function isWebhookObject(value: unknown): value is IgdbWebhook {
     )
 }
 
-function parseSingleWebhook(value: unknown): IgdbWebhook {
-    if (Array.isArray(value) && value.length === 1 && isWebhookObject(value[0])) {
-        return value[0]
-    }
-    if (isWebhookObject(value)) return value
-    return invalidResponse()
-}
+/**
+ * Create a management client for the IGDB Webhooks API backed by an existing `IgdbClient`.
+ *
+ * @param client - An `IgdbClient` created by `createIgdbClient()`.
+ * @returns An `IgdbWebhooksClient` exposing `register`, `list`, `get`, `delete`, and `test`.
+ * @throws {TypeError} When `client` was not created by `createIgdbClient()`.
+ * @example
+ * ```ts
+ * import { createIgdbClient } from '@liry24/igdb'
+ * import { createIgdbWebhooks } from '@liry24/igdb/webhooks'
+ *
+ * const igdb = createIgdbClient({ clientId, clientSecret })
+ * const webhooks = createIgdbWebhooks(igdb)
+ * const list = await webhooks.list()
+ * ```
+ * @see https://api-docs.igdb.com/#webhooks
+ */
+export function createIgdbWebhooks(client: IgdbClient): IgdbWebhooksClient {
+    const { transport, isKnownEndpoint, invalidResponse } = resolveClientInternals(client)
 
-/** @internal Create the `client.webhooks` management interface backed by a `Transport`. */
-export function createWebhooksClient(transport: Transport): IgdbWebhooksClient {
+    function assertWebhookEndpoint(endpoint: Endpoint): void {
+        if (endpoint === 'search' || !isKnownEndpoint(endpoint)) {
+            typeError('Unknown or unsupported IGDB webhook endpoint.')
+        }
+    }
+
+    function parseSingleWebhook(value: unknown): IgdbWebhook {
+        if (Array.isArray(value) && value.length === 1 && isWebhookObject(value[0])) {
+            return value[0]
+        }
+        if (isWebhookObject(value)) return value
+        return invalidResponse()
+    }
+
     return {
         async register(endpoint, params, options) {
             assertWebhookEndpoint(endpoint)

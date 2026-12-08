@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { createIgdbEmulator } from '../src/emulator.js'
 import { createIgdbClient, desc, gte } from '../src/index.js'
-import { useIgdb } from '../src/vitehub.js'
+import { useIgdbMultiquery } from '../src/vitehub.js'
 
 describe('client.multiquery()', () => {
     it('builds and executes a multiquery combining rows, count, and q.from()', async () => {
@@ -113,11 +113,13 @@ describe('client.multiquery()', () => {
             platforms: [{ id: 6, name: 'PC' }],
         })
 
-        const vh = useIgdb({ emulator })
-        const [error, data] = await vh.multiquery((q) => ({
-            total: q('games').count(),
-            games: q('games').fields('id', 'name').limit(1),
-        }))
+        const [error, data] = await useIgdbMultiquery(
+            (q) => ({
+                total: q('games').count(),
+                games: q('games').fields('id', 'name').limit(1),
+            }),
+            { emulator },
+        )
         expect(error).toBeUndefined()
         expect(data).toEqual({
             total: 2,

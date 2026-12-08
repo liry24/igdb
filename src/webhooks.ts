@@ -205,3 +205,11 @@ export async function verifyWebhookRequest(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Non-null, non-array JSON object checked above.
     return { ok: true, event: { endpoint, operation, payload: parsed as Record<string, unknown> } }
 }
+
+export {
+    createIgdbWebhooks,
+    type IgdbWebhook,
+    type IgdbWebhookMethod,
+    type IgdbWebhooksClient,
+    type RegisterWebhookOptions,
+} from './webhooks-client.js'
