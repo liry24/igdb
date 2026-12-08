@@ -20,7 +20,7 @@ const igdb = createIgdbClient({ clientId, clientSecret /* or accessToken */ })
 const games = await igdb.query('games').fields('id', 'name', 'slug', 'cover.image_id').search('Zelda').limit(10)
 ```
 
-Options include `timeout` (default `10_000`), `fetch`, and `tokenCache` (`createMemoryTokenCache()` or a custom store). On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests. Never expose Twitch credentials in browser code.
+Options follow `ofetch` conventions: `timeout` (default `10_000`), `baseURL` (for CORS proxies), `retry`, `retryDelay`, `retryStatusCodes`, plus IGDB-specific `rateLimit` (`true` enforces 4 req/s & 8 concurrent), `fetch`, and `tokenCache` (`createMemoryTokenCache()` or a custom store). On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests. Never expose Twitch credentials in browser code.
 
 ### Emulator
 
@@ -140,7 +140,42 @@ const [game] = await igdb
     .execute({ signal: controller.signal, timeout: 5_000 })
 ```
 
-Helpers: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `and`, `or`, `inArray`, `notInArray`, `isNull`, `isNotNull`, `arrayContains`, `arrayOverlaps`, `asc`, and `desc`. Failures throw `IgdbError` with `code`, `phase`, `status`, and `retryAfter`. See the [IGDB API documentation](https://api-docs.igdb.com/) for endpoints and fields.
+Helpers: `eq`, `ne`, `ieq`, `gt`, `gte`, `lt`, `lte`, `startsWith`, `endsWith`, `contains`, `and`, `or`, `inArray`, `notInArray`, `isNull`, `isNotNull`, `arrayContains`, `arrayOverlaps`, `arrayEquals`, `arrayNotContains`, `arrayNotOverlaps`, `asc`, and `desc`.
+
+### Exclude, Count, Multi-Query, and Pagination
+
+```ts
+// Exclude fields from wildcard selection
+const slim = await igdb.query('games').fields('*').exclude('screenshots', 'keywords').limit(10)
+
+// Count matching records via POST /v4/{endpoint}/count
+const total = await igdb
+    .query('games')
+    .where((g) => gte(g.rating, 80))
+    .count()
+
+// Batch up to 10 sub-queries (including count) in one POST /v4/multiquery request
+const batch = await igdb.multiquery((q) => ({
+    total: q('games')
+        .where((g) => gte(g.rating, 80))
+        .count(),
+    items: q('games')
+        .fields('id', 'name', 'rating')
+        .where((g) => gte(g.rating, 80))
+        .limit(20),
+}))
+
+// Paginate past IGDB's 500-row limit
+for await (const page of igdb.query('games').fields('id', 'name').paginate({ pageSize: 500, maxPages: 5 })) {
+    console.log(page.length)
+}
+```
+
+### Tag Numbers, Webhooks, and Data Dumps
+
+- **`@liry24/igdb/tags`** (browser-safe, zero imports): `encodeTagNumber('genre', 5)` / `decodeTagNumber(268435461)` for `games.tags` filtering.
+- **Webhooks**: Manage webhooks with `igdb.webhooks.register()`, `list()`, `get()`, `delete()`, `test()`, and verify incoming deliveries with `verifyWebhookRequest()` from `@liry24/igdb/webhooks`.
+- **Data Dumps** (IGDB Data Partner exclusive): `igdb.dumps.list()` and `igdb.dumps.get('games')`. Failures throw `IgdbError` with `code`, `phase`, `status`, and `retryAfter`. See the [IGDB API documentation](https://api-docs.igdb.com/) for endpoints and fields.
 
 ## Development
 

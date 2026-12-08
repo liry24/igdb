@@ -40,7 +40,20 @@ export interface IgdbClient {
     readonly dumps: IgdbDumpsClient
 }
 
-/** Create a zero-dependency IGDB client using a token or Twitch client secret. */
+/**
+ * Create a zero-dependency IGDB API v4 client using a Twitch access token, Twitch client secret,
+ * or an in-memory `@liry24/igdb/emulator` instance.
+ *
+ * @param options - Client authentication, transport (`timeout`, `baseURL`, `retry`, `retryDelay`, `retryStatusCodes`), `rateLimit`, or `emulator` configuration.
+ * @returns An `IgdbClient` exposing `.query()`, `.multiquery()`, `.webhooks`, and `.dumps`.
+ * @throws {TypeError} When options are missing, mutually exclusive, or invalid.
+ * @example
+ * ```ts
+ * const igdb = createIgdbClient({ clientId, clientSecret, timeout: 10_000, retry: 2, rateLimit: true })
+ * const games = await igdb.query('games').fields('id', 'name').search('Zelda').limit(10)
+ * ```
+ * @see https://api-docs.igdb.com/#getting-started
+ */
 export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
     const transport = createTransport(options)
     const webhooks = createWebhooksClient(transport)

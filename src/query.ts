@@ -59,7 +59,18 @@ export class IgdbQuery<
         querySnapshots.set(this, { endpoint, state })
     }
 
-    /** Replace the selected fields. Dotted paths expand related records. */
+    /**
+     * Replace the selected fields. Dotted paths (for example `'cover.image_id'`) expand related records.
+     *
+     * @param paths - One or more valid IGDB field paths or `'*'`.
+     * @returns A new immutable query with the updated projection type.
+     * @throws {TypeError} When no paths are supplied or any path is invalid.
+     * @example
+     * ```ts
+     * igdb.query('games').fields('id', 'name', 'cover.image_id')
+     * ```
+     * @see https://api-docs.igdb.com/#fields
+     */
     fields<const P extends readonly [string, ...string[]]>(
         ...paths: P & ValidateFields<E, P>
     ): IgdbQuery<E, P[number], Excluded> {
@@ -99,7 +110,18 @@ export class IgdbQuery<
         })
     }
 
-    /** Replace the filter. Returning undefined removes the existing filter. */
+    /**
+     * Replace the APICalypse `where` filter. Returning `undefined` removes the existing filter.
+     *
+     * @param callback - Receives typed field references for the target endpoint and returns a `Predicate` or `undefined`.
+     * @returns A new immutable query with the filter applied.
+     * @throws {TypeError} When `callback` is not a function or returns a predicate from another endpoint.
+     * @example
+     * ```ts
+     * igdb.query('games').where((g) => and(gte(g.rating, 80), arrayOverlaps(g.platforms, [6])))
+     * ```
+     * @see https://api-docs.igdb.com/#filters
+     */
     where(callback: (fields: EndpointFields<E>) => Predicate<E> | undefined): IgdbQuery<E, Selection, Excluded> {
         if (typeof callback !== 'function') throw new TypeError('where() requires a callback.')
         const compiled = compilePredicate(callback(createFields(this.#endpoint)), this.#endpoint)
@@ -109,7 +131,18 @@ export class IgdbQuery<
         })
     }
 
-    /** Replace the sort with one field expression. */
+    /**
+     * Replace the APICalypse `sort` clause with one field expression (`asc()` or `desc()`).
+     *
+     * @param callback - Receives typed field references and returns an `OrderExpr`.
+     * @returns A new immutable query with the sort applied.
+     * @throws {TypeError} When `callback` is not a function or references another endpoint.
+     * @example
+     * ```ts
+     * igdb.query('games').orderBy((g) => desc(g.rating))
+     * ```
+     * @see https://api-docs.igdb.com/#sorting
+     */
     orderBy(callback: (fields: EndpointFields<E>) => OrderExpr<E>): IgdbQuery<E, Selection, Excluded> {
         if (typeof callback !== 'function') throw new TypeError('orderBy() requires a callback.')
         const compiled = compileOrder(callback(createFields(this.#endpoint)), this.#endpoint)
@@ -119,7 +152,18 @@ export class IgdbQuery<
         })
     }
 
-    /** Search by name on an endpoint that supports IGDB search. */
+    /**
+     * Search by name on an IGDB endpoint that supports `search` (`characters`, `collections`, `games`, `platforms`, `search`, `themes`).
+     *
+     * @param text - Search query string.
+     * @returns A new immutable query with the search clause applied.
+     * @throws {TypeError} When the endpoint does not support `search()` or `text` is not a string.
+     * @example
+     * ```ts
+     * igdb.query('games').fields('id', 'name').search('Zelda').limit(10)
+     * ```
+     * @see https://api-docs.igdb.com/#search-1
+     */
     search(text: [E] extends [SearchableEndpoint] ? string : never): IgdbQuery<E, Selection, Excluded> {
         if (!(searchableEndpoints as readonly Endpoint[]).includes(this.#endpoint)) {
             throw new TypeError('This IGDB endpoint does not support search().')
@@ -128,7 +172,14 @@ export class IgdbQuery<
         return this.#with({ search: escapeString(text), searchRaw: text })
     }
 
-    /** Set the page size, from 1 to 500. */
+    /**
+     * Set the APICalypse `limit` page size (IGDB default is `10`, maximum is `500`).
+     *
+     * @param count - Integer between `1` and `500`.
+     * @returns A new immutable query with the page size set.
+     * @throws {RangeError} When `count` is not an integer between `1` and `500`.
+     * @see https://api-docs.igdb.com/#pagination
+     */
     limit(count: number): IgdbQuery<E, Selection, Excluded> {
         if (!Number.isSafeInteger(count) || count < 1 || count > 500) {
             throw new RangeError('limit() must be an integer from 1 to 500.')
@@ -136,7 +187,14 @@ export class IgdbQuery<
         return this.#with({ limit: count })
     }
 
-    /** Set the zero-based page offset. */
+    /**
+     * Set the zero-based APICalypse `offset` for pagination.
+     *
+     * @param count - Non-negative safe integer offset.
+     * @returns A new immutable query with the offset set.
+     * @throws {RangeError} When `count` is negative or not a safe integer.
+     * @see https://api-docs.igdb.com/#pagination
+     */
     offset(count: number): IgdbQuery<E, Selection, Excluded> {
         if (!Number.isSafeInteger(count) || count < 0) {
             throw new RangeError('offset() must be a nonnegative safe integer.')
@@ -144,7 +202,12 @@ export class IgdbQuery<
         return this.#with({ offset: count })
     }
 
-    /** Serialize the query without fetching or acquiring a token. */
+    /**
+     * Serialize the APICalypse request body synchronously without fetching or acquiring a token.
+     *
+     * @returns The APICalypse query string.
+     * @see https://api-docs.igdb.com/#apicalypse-1
+     */
     build(): string {
         const { fields, exclude, where, orderBy, search, limit, offset } = this.#state
         const clauses = [`fields ${fields.join(',')};`]
@@ -213,7 +276,14 @@ export class IgdbQuery<
         return result.count
     }
 
-    /** Fetch one page. The response is not mapped or fully schema-validated. */
+    /**
+     * Execute the query via `POST /v4/{endpoint}` and return one page of results.
+     *
+     * @param options - Optional per-request `signal`, `timeout`, or retry overrides.
+     * @returns Array of matching IGDB records projected to the selected fields.
+     * @throws {IgdbError} When authentication, network, HTTP status, timeout, or response validation fails.
+     * @see https://api-docs.igdb.com/#requests
+     */
     async execute(options?: RequestOptions): Promise<QueryResult<E, Selection, Excluded>[]> {
         const plan: QueryPlan = {
             endpoint: this.#endpoint,
