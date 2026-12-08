@@ -1,0 +1,90 @@
+name: Bundle size
+
+on:
+    pull_request:
+        paths:
+            - 'src/**'
+            - 'schema/**'
+            - 'package.json'
+            - 'upm.lock'
+            - 'tsdown.config.ts'
+            - 'scripts/measure-bundles.ts'
+            - '.github/workflows/bundle-size.yml'
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.number || github.sha }}
+    cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+    compare:
+        runs-on: ubuntu-latest
+        timeout-minutes: 15
+        permissions:
+            contents: read
+        steps:
+            - name: Checkout base
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  path: base
+                  persist-credentials: false
+                  ref: ${{ github.event.pull_request.base.sha }}
+            - name: Checkout pull request
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  path: head
+                  persist-credentials: false
+                  ref: ${{ github.event.pull_request.head.sha }}
+                  repository: ${{ github.event.pull_request.head.repo.full_name }}
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version-file: head/.node-version
+                  package-manager-cache: false
+            - name: Install upm
+              run: npm install --global --ignore-scripts upm@1.5.1
+            - name: Build base
+              working-directory: base
+              run: upm install --frozen-lockfile && upm run build
+            - name: Build pull request
+              working-directory: head
+              run: upm install --frozen-lockfile && upm run build
+            - name: Measure base
+              working-directory: head
+              run: node scripts/measure-bundles.ts --package-root ../base --output bundle-base.json
+            - name: Measure pull request
+              working-directory: head
+              run: node scripts/measure-bundles.ts --output bundle-head.json
+            - name: Compare
+              working-directory: head
+              run: node scripts/measure-bundles.ts --compare bundle-base.json bundle-head.json --output bundle-comment.md
+            - name: Add job summary
+              working-directory: head
+              run: cat bundle-comment.md >> "$GITHUB_STEP_SUMMARY"
+            - name: Save comment
+              if: github.event.pull_request.head.repo.full_name == github.repository
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: bundle-size-comment
+                  path: head/bundle-comment.md
+                  if-no-files-found: error
+                  retention-days: 7
+
+    comment:
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        needs: compare
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        permissions:
+            contents: read
+            pull-requests: write
+        steps:
+            - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+              with:
+                  name: bundle-size-comment
+            - name: Update pull request comment
+              uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+              with:
+                  header: bundle-size
+                  path: bundle-comment.md
