@@ -44,7 +44,10 @@ Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customi
 import { igdbImageUrl } from '@liry24/igdb/images'
 
 igdbImageUrl(game.cover?.image_id, 'cover_big') // https://images.igdb.com/igdb/image/upload/t_cover_big/co1wyy.jpg
-igdbImageUrl(game.cover?.image_id, 'cover_big_2x', { format: 'webp' })
+igdbImageUrl(game.cover?.image_id, 'cover_big_2x', {
+    format: 'webp',
+    baseURL: 'https://cdn.example.com/igdb/image/upload',
+})
 igdbImageUrl('//images.igdb.com/igdb/image/upload/t_thumb/co1wyy.jpg', 'screenshot_med') // replaces the size
 ```
 

@@ -67,4 +67,30 @@ describe('igdbImageUrl()', () => {
             `${base}/t_original/co1.jpg`,
         ])
     })
+
+    it('supports a custom baseURL and rejects invalid baseURL values', () => {
+        expect(igdbImageUrl('co1wyy', 'cover_big', { baseURL: 'https://cdn.example.com/igdb/image/upload/' })).toBe(
+            'https://cdn.example.com/igdb/image/upload/t_cover_big/co1wyy.jpg',
+        )
+        expect(
+            igdbImageUrl('//images.igdb.com/igdb/image/upload/t_thumb/co1wyy.jpg', 'screenshot_med', {
+                baseURL: 'https://cdn.example.com/igdb/image/upload',
+                format: 'webp',
+            }),
+        ).toBe('https://cdn.example.com/igdb/image/upload/t_screenshot_med/co1wyy.webp')
+        expect(
+            igdbImageUrl('https://cdn.example.com/igdb/image/upload/t_thumb/co1wyy.jpg', 'cover_big_2x', {
+                baseURL: 'https://cdn.example.com/igdb/image/upload',
+            }),
+        ).toBe('https://cdn.example.com/igdb/image/upload/t_cover_big_2x/co1wyy.jpg')
+
+        expect(() => igdbImageUrl('co1wyy', 'cover_big', { baseURL: 'ftp://cdn.example.com' })).toThrow(TypeError)
+        expect(() => igdbImageUrl('co1wyy', 'cover_big', { baseURL: 'https://cdn.example.com/igdb?x=1' })).toThrow(
+            TypeError,
+        )
+        expect(() => igdbImageUrl('co1wyy', 'cover_big', { baseURL: 'https://user:pass@cdn.example.com' })).toThrow(
+            TypeError,
+        )
+        expect(() => igdbImageUrl('co1wyy', 'cover_big', { baseURL: '' })).toThrow(TypeError)
+    })
 })
