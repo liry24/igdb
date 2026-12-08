@@ -18,6 +18,7 @@ export interface IgdbTokenCache {
 
 const workerdCachesByFetch = /* @__PURE__ */ new WeakMap<typeof globalThis.fetch, IgdbTokenCache>()
 
+const DEFAULT_TOKEN_URL = 'https://id.twitch.tv/oauth2/token'
 const DEFAULT_BASE_URL = 'https://api.igdb.com/v4'
 const DEFAULT_RETRY_STATUS_CODES: readonly number[] = [408, 409, 425, 429, 500, 502, 503, 504]
 
@@ -435,6 +436,148 @@ function retryAfter(response: Response): number | undefined {
     return Number.isFinite(date) ? Math.max(0, (date - Date.now()) / 1000) : undefined
 }
 
+/** Options for `getIgdbAccessToken()`. */
+export interface GetIgdbAccessTokenOptions {
+    /** Twitch application Client ID. */
+    readonly clientId: string
+    /** Twitch application Client Secret. */
+    readonly clientSecret: string
+    /** Request timeout in milliseconds. Default: `10_000`. */
+    readonly timeout?: number | undefined
+    /** Optional `AbortSignal` to cancel the token request. */
+    readonly signal?: AbortSignal | undefined
+    /** Custom OAuth token endpoint URL (for example a proxy or mock server). Default: `'https://id.twitch.tv/oauth2/token'`. */
+    readonly tokenURL?: string | undefined
+    /** Custom `fetch` implementation. */
+    readonly fetch?: typeof globalThis.fetch | undefined
+}
+
+async function fetchJsonWithBudget(
+    fetchImpl: typeof globalThis.fetch,
+    url: string,
+    init: RequestInit,
+    phase: IgdbErrorPhase,
+    budget: Deadline,
+): Promise<unknown> {
+    if (budget.signal.aborted) throw budget.error(phase)
+    let response: Response
+    try {
+        response = await within(
+            fetchImpl(url, {
+                ...init,
+                redirect: 'manual',
+                signal: budget.signal,
+            }),
+            budget,
+            phase,
+        )
+    } catch {
+        if (budget.signal.aborted) throw budget.error(phase)
+        throw new IgdbError('NETWORK_ERROR', phase)
+    }
+    if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
+        void response.body?.cancel().catch(() => {})
+        throw new IgdbError('NETWORK_ERROR', phase)
+    }
+    if (!response.ok) {
+        void response.body?.cancel().catch(() => {})
+        const seconds = retryAfter(response)
+        throw new IgdbError('HTTP_ERROR', phase, {
+            status: response.status,
+            ...(seconds === undefined ? {} : { retryAfter: seconds }),
+        })
+    }
+    try {
+        return await within(response.json(), budget, phase)
+    } catch {
+        if (budget.signal.aborted) throw budget.error(phase)
+        throw new IgdbError('INVALID_RESPONSE', phase)
+    }
+}
+
+async function requestTwitchToken(
+    fetchImpl: typeof globalThis.fetch,
+    tokenURL: string,
+    clientId: string,
+    clientSecret: string,
+    budget: Deadline,
+): Promise<IgdbToken> {
+    const data = await fetchJsonWithBudget(
+        fetchImpl,
+        tokenURL,
+        {
+            method: 'POST',
+            body: new URLSearchParams({
+                client_id: clientId,
+                client_secret: clientSecret,
+                grant_type: 'client_credentials',
+            }),
+        },
+        'auth',
+        budget,
+    )
+    if (
+        typeof data !== 'object' ||
+        data === null ||
+        !('access_token' in data) ||
+        typeof data.access_token !== 'string' ||
+        !data.access_token.trim() ||
+        /[\r\n]/.test(data.access_token) ||
+        !('expires_in' in data) ||
+        typeof data.expires_in !== 'number' ||
+        !Number.isFinite(data.expires_in * 1000) ||
+        data.expires_in <= 0
+    ) {
+        throw new IgdbError('INVALID_RESPONSE', 'auth')
+    }
+    const lifetime = data.expires_in * 1000
+    return {
+        accessToken: data.access_token,
+        expiresAt: Date.now() + lifetime - Math.min(60_000, lifetime / 10),
+    }
+}
+
+/**
+ * Request an IGDB / Twitch OAuth2 app access token using the `client_credentials` grant.
+ *
+ * Prefer passing `clientSecret` directly to `createIgdbClient()` when you want automatic caching and
+ * `401` refresh. Use `getIgdbAccessToken()` when token acquisition is managed outside the client
+ * (for example in a CLI, CI job, or dedicated auth service that distributes `accessToken` to workers).
+ *
+ * @param options - Twitch `clientId`, `clientSecret`, and optional `timeout`, `signal`, `tokenURL`, and `fetch`.
+ * @returns An `IgdbToken` (`{ accessToken, expiresAt }`) ready to pass to `createIgdbClient({ clientId, accessToken })`.
+ * @throws {TypeError} When `clientId`, `clientSecret`, `timeout`, `tokenURL`, or `fetch` is invalid.
+ * @throws {IgdbError} When the Twitch OAuth request fails or returns a malformed response.
+ * @example
+ * ```ts
+ * const { accessToken, expiresAt } = await getIgdbAccessToken({ clientId, clientSecret })
+ * const igdb = createIgdbClient({ clientId, accessToken })
+ * ```
+ * @see https://api-docs.igdb.com/#authentication
+ */
+export async function getIgdbAccessToken(options: GetIgdbAccessTokenOptions): Promise<IgdbToken> {
+    if (typeof options !== 'object' || options === null) {
+        throw new TypeError('getIgdbAccessToken() requires an options object.')
+    }
+    const { clientId, clientSecret } = options
+    if (typeof clientId !== 'string' || !clientId.trim() || /[\r\n]/.test(clientId)) {
+        throw new TypeError('clientId must be a non-empty string without line breaks.')
+    }
+    if (typeof clientSecret !== 'string' || !clientSecret.trim() || /[\r\n]/.test(clientSecret)) {
+        throw new TypeError('clientSecret must be a non-empty string without line breaks.')
+    }
+    if (options.fetch !== undefined && typeof options.fetch !== 'function') {
+        throw new TypeError('fetch must be a function.')
+    }
+    const tokenURL = options.tokenURL === undefined ? DEFAULT_TOKEN_URL : validateBaseURL(options.tokenURL)
+    const budget = deadline(validateTimeout(options.timeout ?? 10_000), options.signal)
+    try {
+        return await requestTwitchToken(options.fetch ?? globalThis.fetch, tokenURL, clientId, clientSecret, budget)
+    } finally {
+        budget.dispose()
+    }
+}
+
 /** @internal */
 export function createTransport(options: IgdbClientOptions): Transport {
     const defaultTimeout = validateTimeout(options.timeout ?? 10_000)
@@ -521,43 +664,8 @@ export function createTransport(options: IgdbClientOptions): Transport {
     let derivedCacheKey: string | undefined
     let pendingCacheKey: Promise<string> | undefined
 
-    async function json(url: string, init: RequestInit, phase: IgdbErrorPhase, budget: Deadline): Promise<unknown> {
-        if (budget.signal.aborted) throw budget.error(phase)
-        let response: Response
-        try {
-            response = await within(
-                (configuredFetch ?? globalThis.fetch)(url, {
-                    ...init,
-                    redirect: 'manual',
-                    signal: budget.signal,
-                }),
-                budget,
-                phase,
-            )
-        } catch {
-            if (budget.signal.aborted) throw budget.error(phase)
-            throw new IgdbError('NETWORK_ERROR', phase)
-        }
-        if (response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400)) {
-            void response.body?.cancel().catch(() => {})
-            throw new IgdbError('NETWORK_ERROR', phase)
-        }
-        if (!response.ok) {
-            // An upstream error body can echo submitted credentials or query text.
-            // Discard it instead of exposing or parsing it in a public error.
-            void response.body?.cancel().catch(() => {})
-            const seconds = retryAfter(response)
-            throw new IgdbError('HTTP_ERROR', phase, {
-                status: response.status,
-                ...(seconds === undefined ? {} : { retryAfter: seconds }),
-            })
-        }
-        try {
-            return await within(response.json(), budget, phase)
-        } catch {
-            if (budget.signal.aborted) throw budget.error(phase)
-            throw new IgdbError('INVALID_RESPONSE', phase)
-        }
+    function json(url: string, init: RequestInit, phase: IgdbErrorPhase, budget: Deadline): Promise<unknown> {
+        return fetchJsonWithBudget(configuredFetch ?? globalThis.fetch, url, init, phase, budget)
     }
 
     async function resolveCacheKey(budget: Deadline): Promise<string> {
@@ -583,39 +691,14 @@ export function createTransport(options: IgdbClientOptions): Transport {
         return await within(pendingCacheKey, budget, 'auth')
     }
 
-    async function acquireWithBudget(budget: Deadline): Promise<IgdbToken> {
-        const data = await json(
-            'https://id.twitch.tv/oauth2/token',
-            {
-                method: 'POST',
-                body: new URLSearchParams({
-                    client_id: clientId,
-                    client_secret: clientSecret!,
-                    grant_type: 'client_credentials',
-                }),
-            },
-            'auth',
+    function acquireWithBudget(budget: Deadline): Promise<IgdbToken> {
+        return requestTwitchToken(
+            configuredFetch ?? globalThis.fetch,
+            DEFAULT_TOKEN_URL,
+            clientId,
+            clientSecret!,
             budget,
         )
-        if (
-            typeof data !== 'object' ||
-            data === null ||
-            !('access_token' in data) ||
-            typeof data.access_token !== 'string' ||
-            !data.access_token.trim() ||
-            /[\r\n]/.test(data.access_token) ||
-            !('expires_in' in data) ||
-            typeof data.expires_in !== 'number' ||
-            !Number.isFinite(data.expires_in * 1000) ||
-            data.expires_in <= 0
-        ) {
-            throw new IgdbError('INVALID_RESPONSE', 'auth')
-        }
-        const lifetime = data.expires_in * 1000
-        return {
-            accessToken: data.access_token,
-            expiresAt: Date.now() + lifetime - Math.min(60_000, lifetime / 10),
-        }
     }
 
     async function acquireShared(): Promise<IgdbToken> {
