@@ -136,4 +136,116 @@ describe('IGDB Webhooks management and verification', () => {
             reason: 'INVALID_USER_AGENT',
         })
     })
+
+    it('hardens webhook registration URL/secret/endpoint validation and allows plain-text test responses', async () => {
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            fetch: async () => new Response('OK', { status: 200, headers: { 'content-type': 'text/plain' } }),
+        })
+
+        expect(await igdb.webhooks.test('games', 1, 100)).toBe('OK')
+        await expect(
+            igdb.webhooks.register('search', {
+                url: 'https://example.com/hook',
+                method: 'update',
+                secret: 'secret',
+            }),
+        ).rejects.toThrow(TypeError)
+        await expect(
+            igdb.webhooks.register('games', {
+                url: 'http://example.com/hook',
+                method: 'update',
+                secret: 'secret',
+            }),
+        ).rejects.toThrow(TypeError)
+        await expect(
+            igdb.webhooks.register('games', {
+                url: 'https://user:pass@example.com/hook',
+                method: 'update',
+                secret: 'secret',
+            }),
+        ).rejects.toThrow(TypeError)
+        await expect(
+            igdb.webhooks.register('games', {
+                url: 'https://example.com/hook#frag',
+                method: 'update',
+                secret: 'secret',
+            }),
+        ).rejects.toThrow(TypeError)
+        await expect(
+            igdb.webhooks.register('games', {
+                url: 'https://example.com/hook',
+                method: 'update',
+                secret: 'bad\u0000secret',
+            }),
+        ).rejects.toThrow(TypeError)
+    })
+
+    it('enforces POST method, body byte cap, string delete IDs, and header normalization in verifyWebhookRequest', async () => {
+        expect(verifyWebhookSecret('   ', '   ')).toBe(false)
+
+        const stringDeleteReq = new Request('https://example.com/hook', {
+            method: 'POST',
+            headers: {
+                'x-secret': 'my-secret',
+                'user-agent': 'IGDB-Webhook-Bot',
+                'x-endpoint': ' Games ',
+                'x-operation': ' DELETE ',
+            },
+            body: JSON.stringify({ id: '42' }),
+        })
+        expect(
+            await verifyWebhookRequest(stringDeleteReq, { secret: 'my-secret', allowedEndpoints: ['games'] }),
+        ).toEqual({
+            ok: true,
+            event: { endpoint: 'games', operation: 'delete', payload: { id: 42 } },
+        })
+
+        const getReq = new Request('https://example.com/hook', {
+            method: 'GET',
+            headers: {
+                'x-secret': 'my-secret',
+                'user-agent': 'IGDB-Webhook-Bot',
+                'x-endpoint': 'games',
+                'x-operation': 'create',
+            },
+        })
+        expect(await verifyWebhookRequest(getReq, { secret: 'my-secret' })).toEqual({
+            ok: false,
+            reason: 'INVALID_HEADERS',
+        })
+
+        const oversizedReq = new Request('https://example.com/hook', {
+            method: 'POST',
+            headers: {
+                'x-secret': 'my-secret',
+                'user-agent': 'IGDB-Webhook-Bot',
+                'x-endpoint': 'games',
+                'x-operation': 'update',
+            },
+            body: JSON.stringify({ data: 'x'.repeat(200) }),
+        })
+        expect(await verifyWebhookRequest(oversizedReq, { secret: 'my-secret', maxBodyBytes: 64 })).toEqual({
+            ok: false,
+            reason: 'INVALID_BODY',
+        })
+
+        const disallowedEndpoint = new Request('https://example.com/hook', {
+            method: 'POST',
+            headers: {
+                'x-secret': 'my-secret',
+                'user-agent': 'IGDB-Webhook-Bot',
+                'x-endpoint': 'platforms',
+                'x-operation': 'update',
+            },
+            body: JSON.stringify({ id: 1 }),
+        })
+        expect(
+            await verifyWebhookRequest(disallowedEndpoint, { secret: 'my-secret', allowedEndpoints: ['games'] }),
+        ).toEqual({
+            ok: false,
+            reason: 'INVALID_HEADERS',
+        })
+    })
 })

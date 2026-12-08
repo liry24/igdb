@@ -122,6 +122,7 @@ export interface RequestOptions {
 export interface HttpRequestInit {
     readonly headers?: Record<string, string> | undefined
     readonly body?: string | undefined
+    readonly allowText?: boolean | undefined
 }
 
 export interface Transport {
@@ -507,6 +508,7 @@ async function fetchJsonWithBudget(
     init: RequestInit,
     phase: IgdbErrorPhase,
     budget: Deadline,
+    allowText = false,
 ): Promise<unknown> {
     if (budget.signal.aborted) throw budget.error(phase)
     let response: Response
@@ -535,6 +537,22 @@ async function fetchJsonWithBudget(
             status: response.status,
             ...(seconds === undefined ? {} : { retryAfter: seconds }),
         })
+    }
+    if (allowText) {
+        let text: string
+        try {
+            text = await within(response.text(), budget, phase)
+        } catch {
+            void response.body?.cancel().catch(() => {})
+            if (budget.signal.aborted) throw budget.error(phase)
+            throw new IgdbError('INVALID_RESPONSE', phase)
+        }
+        if (!text.trim()) return ''
+        try {
+            return JSON.parse(text)
+        } catch {
+            return text
+        }
     }
     try {
         return await within(response.json(), budget, phase)
@@ -717,8 +735,14 @@ export function createTransport(options: IgdbClientOptions): Transport {
     let derivedCacheKey: string | undefined
     let pendingCacheKey: Promise<string> | undefined
 
-    function json(url: string, init: RequestInit, phase: IgdbErrorPhase, budget: Deadline): Promise<unknown> {
-        return fetchJsonWithBudget(configuredFetch ?? globalThis.fetch, url, init, phase, budget)
+    function json(
+        url: string,
+        init: RequestInit,
+        phase: IgdbErrorPhase,
+        budget: Deadline,
+        allowText = false,
+    ): Promise<unknown> {
+        return fetchJsonWithBudget(configuredFetch ?? globalThis.fetch, url, init, phase, budget, allowText)
     }
 
     async function resolveCacheKey(budget: Deadline): Promise<string> {
@@ -896,6 +920,7 @@ export function createTransport(options: IgdbClientOptions): Transport {
                             },
                             'request',
                             budget,
+                            init.allowText === true,
                         )
                     } finally {
                         release?.()

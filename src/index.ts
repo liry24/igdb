@@ -52,5 +52,5 @@ export type {
     MultiQueryEntry,
     MultiQueryResult,
 } from './multiquery.js'
-export type { IgdbWebhook, IgdbWebhookMethod, IgdbWebhooksClient, RegisterWebhookOptions } from './webhooks.js'
+export type { IgdbWebhook, IgdbWebhookMethod, IgdbWebhooksClient, RegisterWebhookOptions } from './webhooks-client.js'
 export type { IgdbDataDumpDetail, IgdbDataDumpSummary, IgdbDumpsClient } from './dumps.js'

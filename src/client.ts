@@ -10,7 +10,7 @@ import {
 import { createQuery, type IgdbQuery } from './query.js'
 import type { Endpoint } from './schema.js'
 import { createTransport, type IgdbClientOptions } from './transport.js'
-import { createWebhooksClient, type IgdbWebhooksClient } from './webhooks.js'
+import { createWebhooksClient, type IgdbWebhooksClient } from './webhooks-client.js'
 
 export interface IgdbClient {
     /** Choose an IGDB v4 endpoint. This does not perform any network I/O. */
