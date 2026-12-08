@@ -1,4 +1,5 @@
 import type { OrderAst, PredicateAst, Scalar } from './emulator-bridge.js'
+import { typeError, rangeError } from './errors.js'
 import type { Endpoint } from './schema.js'
 import type { EndpointFields } from './types.js'
 
@@ -72,7 +73,7 @@ function isObject(value: unknown): value is object {
 function getReference<E extends Endpoint>(value: FieldRef<E, unknown, boolean>): Reference<E> {
     const reference = isObject(value) ? references.get(value) : undefined
     if (!reference || reference.path.length === 0) {
-        throw new TypeError('Expected an IGDB field reference.')
+        typeError('Expected an IGDB field reference.')
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The registry preserves the endpoint used to create each opaque reference.
     return reference as Reference<E>
@@ -80,14 +81,14 @@ function getReference<E extends Endpoint>(value: FieldRef<E, unknown, boolean>):
 
 function getPredicateEntry<E extends Endpoint>(value: Predicate<E>): PredicateEntry<E> {
     const entry = isObject(value) ? predicates.get(value) : undefined
-    if (!entry) throw new TypeError('Expected an IGDB expression.')
+    if (!entry) typeError('Expected an IGDB expression.')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only predicate factories can add entries to this registry.
     return entry as PredicateEntry<E>
 }
 
 function getOrderEntry<E extends Endpoint>(value: OrderExpr<E>): OrderEntry<E> {
     const entry = isObject(value) ? orders.get(value) : undefined
-    if (!entry) throw new TypeError('Expected an IGDB expression.')
+    if (!entry) typeError('Expected an IGDB expression.')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only order factories can add entries to this registry.
     return entry as OrderEntry<E>
 }
@@ -109,7 +110,7 @@ function createReference(endpoint: Endpoint, path: string, depth: number): objec
         get(_target, key): unknown {
             // Field references must not become thenables or break JS serialization/introspection.
             if (typeof key !== 'string' || RESERVED_FIELD_PROPS.has(key)) return undefined
-            if (!fieldNamePattern.test(key)) throw new TypeError('Invalid IGDB field name.')
+            if (!fieldNamePattern.test(key)) typeError('Invalid IGDB field name.')
             let child = children?.get(key)
             if (!child) {
                 child = createReference(endpoint, path ? `${path}.${key}` : key, depth + 1)
@@ -155,9 +156,9 @@ function hasDisallowedControlOrSurrogate(value: string): boolean {
 
 /** @internal The shared serializer for APICalypse string values. */
 export function escapeString(value: string): string {
-    if (typeof value !== 'string') throw new TypeError('Expected a string.')
+    if (typeof value !== 'string') typeError('Expected a string.')
     if (hasDisallowedControlOrSurrogate(value)) {
-        throw new TypeError('IGDB string values must not contain control characters or unpaired surrogates.')
+        typeError('IGDB string values must not contain control characters or unpaired surrogates.')
     }
     return JSON.stringify(value)
 }
@@ -166,7 +167,7 @@ function validateScalar(value: unknown): Scalar {
     if (typeof value === 'string') return value
     if (typeof value === 'boolean') return value
     if (typeof value === 'number' && Number.isFinite(value)) return value
-    throw new TypeError('IGDB values must be strings, booleans, or finite numbers.')
+    return typeError('IGDB values must be strings, booleans, or finite numbers.')
 }
 
 function formatScalar(value: Scalar): string {
@@ -174,7 +175,7 @@ function formatScalar(value: Scalar): string {
     if (typeof value === 'number') {
         const text = String(value)
         if (text.includes('e') || text.includes('E')) {
-            throw new RangeError('IGDB numeric values must not require scientific notation.')
+            rangeError('IGDB numeric values must not require scientific notation.')
         }
         return text
     }
@@ -209,7 +210,7 @@ function numericComparison<E extends Endpoint>(
     value: number,
 ): Predicate<E> {
     if (typeof value !== 'number' || !Number.isFinite(value)) {
-        throw new TypeError('Numeric comparisons require a finite number.')
+        typeError('Numeric comparisons require a finite number.')
     }
     return comparison(field, op, value)
 }
@@ -276,7 +277,7 @@ function combine<E extends Endpoint>(
             text = entry.text
         } else {
             if (entry.endpoint !== first.endpoint) {
-                throw new TypeError('Cannot combine conditions from different IGDB endpoints.')
+                typeError('Cannot combine conditions from different IGDB endpoints.')
             }
             if (!children) {
                 children = [first.ast]
@@ -321,11 +322,11 @@ function stringMatch<E extends Endpoint>(
     caseSensitive: boolean,
 ): Predicate<E> {
     const reference = getReference(field)
-    if (typeof value !== 'string') throw new TypeError('String match helpers require a string value.')
+    if (typeof value !== 'string') typeError('String match helpers require a string value.')
     if (mode !== 'exact' && value.length === 0) {
-        throw new RangeError('Wildcard string match helpers require a non-empty string value.')
+        rangeError('Wildcard string match helpers require a non-empty string value.')
     }
-    if (typeof caseSensitive !== 'boolean') throw new TypeError('caseSensitive must be a boolean.')
+    if (typeof caseSensitive !== 'boolean') typeError('caseSensitive must be a boolean.')
     const op = caseSensitive ? '=' : '~'
     const escaped = escapeString(value)
     const rhs =
@@ -437,10 +438,10 @@ function listComparison<E extends Endpoint>(
     empty?: boolean,
 ): Predicate<E> {
     const reference = getReference(field)
-    if (!Array.isArray(values)) throw new TypeError('Expected an array of IGDB values.')
+    if (!Array.isArray(values)) typeError('Expected an array of IGDB values.')
     const len = values.length
     if (len === 0) {
-        if (empty === undefined) throw new RangeError('Array comparisons require at least one value.')
+        if (empty === undefined) rangeError('Array comparisons require at least one value.')
         return predicate<E>(reference.endpoint, empty ? '(id = 0 | id != 0)' : '(id = 0 & id != 0)', {
             kind: 'const',
             value: empty,
@@ -642,7 +643,7 @@ export function compilePredicate<E extends Endpoint>(
     if (condition === undefined) return undefined
     const entry = getPredicateEntry(condition)
     if (entry.endpoint !== endpoint) {
-        throw new TypeError('The condition belongs to a different IGDB endpoint.')
+        typeError('The condition belongs to a different IGDB endpoint.')
     }
     return { text: entry.text, ast: entry.ast }
 }
@@ -659,7 +660,7 @@ export function serializePredicate<E extends Endpoint>(
 export function compileOrder<E extends Endpoint>(expression: OrderExpr<E>, endpoint: E): CompiledOrder {
     const entry = getOrderEntry(expression)
     if (entry.endpoint !== endpoint) {
-        throw new TypeError('The sort belongs to a different IGDB endpoint.')
+        typeError('The sort belongs to a different IGDB endpoint.')
     }
     return { text: entry.text, ast: entry.ast }
 }

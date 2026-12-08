@@ -1,5 +1,6 @@
 import type { OrderAst, PredicateAst, QueryPlan } from './emulator-bridge.js'
 import { endpoints } from './endpoints.js'
+import { typeError, rangeError } from './errors.js'
 import {
     compileOrder,
     compilePredicate,
@@ -40,13 +41,13 @@ export function isKnownEndpoint(endpoint: unknown): endpoint is Endpoint {
 
 function normalizeFieldPaths(paths: readonly string[], pattern: RegExp, errorMessage: string): readonly string[] {
     const len = paths.length
-    if (len === 0) throw new TypeError(errorMessage)
+    if (len === 0) typeError(errorMessage)
     const deduped: string[] = []
     const seen = len > 8 ? new Set<string>() : undefined
     for (let i = 0; i < len; i++) {
         const path = paths[i]
         if (typeof path !== 'string' || !pattern.test(path)) {
-            throw new TypeError(errorMessage)
+            typeError(errorMessage)
         }
         if (seen) {
             if (!seen.has(path)) {
@@ -82,7 +83,7 @@ export function applyWhereState<E extends Endpoint>(
     state: QueryState,
     callback: (fields: EndpointFields<E>) => Predicate<E> | undefined,
 ): QueryState {
-    if (typeof callback !== 'function') throw new TypeError('where() requires a callback.')
+    if (typeof callback !== 'function') typeError('where() requires a callback.')
     const compiled = compilePredicate(callback(createFields(endpoint)), endpoint)
     return { ...state, where: compiled?.text, whereAst: compiled?.ast }
 }
@@ -93,7 +94,7 @@ export function applyOrderByState<E extends Endpoint>(
     state: QueryState,
     callback: (fields: EndpointFields<E>) => OrderExpr<E>,
 ): QueryState {
-    if (typeof callback !== 'function') throw new TypeError('orderBy() requires a callback.')
+    if (typeof callback !== 'function') typeError('orderBy() requires a callback.')
     const compiled = compileOrder(callback(createFields(endpoint)), endpoint)
     return { ...state, orderBy: compiled.text, orderByAst: compiled.ast }
 }
@@ -101,16 +102,16 @@ export function applyOrderByState<E extends Endpoint>(
 /** @internal */
 export function applySearchState(endpoint: Endpoint, state: QueryState, text: string): QueryState {
     if (!searchableEndpointSet.has(endpoint)) {
-        throw new TypeError('This IGDB endpoint does not support search().')
+        typeError('This IGDB endpoint does not support search().')
     }
-    if (typeof text !== 'string') throw new TypeError('search() requires a string.')
+    if (typeof text !== 'string') typeError('search() requires a string.')
     return { ...state, search: escapeString(text), searchRaw: text }
 }
 
 /** @internal */
 export function applyLimitState(state: QueryState, count: number): QueryState {
     if (!Number.isSafeInteger(count) || count < 1 || count > 500) {
-        throw new RangeError('limit() must be an integer from 1 to 500.')
+        rangeError('limit() must be an integer from 1 to 500.')
     }
     return { ...state, limit: count }
 }
@@ -118,7 +119,7 @@ export function applyLimitState(state: QueryState, count: number): QueryState {
 /** @internal */
 export function applyOffsetState(state: QueryState, count: number): QueryState {
     if (!Number.isSafeInteger(count) || count < 0) {
-        throw new RangeError('offset() must be a nonnegative safe integer.')
+        rangeError('offset() must be a nonnegative safe integer.')
     }
     return { ...state, offset: count }
 }

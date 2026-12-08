@@ -17,17 +17,35 @@ export class IgdbError extends Error {
         details: { status?: number | undefined; retryAfter?: number | undefined } = {},
     ) {
         const subject = phase === 'auth' ? 'Twitch authentication' : 'IGDB request'
-        const messages: Record<IgdbErrorCode, string> = {
-            HTTP_ERROR: `${subject} failed with HTTP ${details.status ?? 'error'}.`,
-            NETWORK_ERROR: `${subject} could not complete the network request.`,
-            INVALID_RESPONSE: `${subject} returned an invalid response.`,
-            TIMEOUT: `${subject} timed out.`,
-            ABORTED: `${subject} was aborted.`,
-        }
-        super(messages[code])
+        const suffix =
+            code === 'HTTP_ERROR'
+                ? `failed with HTTP ${details.status ?? 'error'}.`
+                : code === 'NETWORK_ERROR'
+                  ? 'could not complete the network request.'
+                  : code === 'INVALID_RESPONSE'
+                    ? 'returned an invalid response.'
+                    : code === 'TIMEOUT'
+                      ? 'timed out.'
+                      : 'was aborted.'
+        super(`${subject} ${suffix}`)
         this.code = code
         this.phase = phase
         this.status = details.status
         this.retryAfter = details.retryAfter
     }
+}
+
+/** @internal */
+export function typeError(message: string): never {
+    throw new TypeError(message)
+}
+
+/** @internal */
+export function rangeError(message: string): never {
+    throw new RangeError(message)
+}
+
+/** @internal */
+export function invalidResponse(phase: IgdbErrorPhase = 'request'): never {
+    throw new IgdbError('INVALID_RESPONSE', phase)
 }

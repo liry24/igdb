@@ -1,4 +1,5 @@
 import { createDumpsClient, type IgdbDumpsClient } from './dumps.js'
+import { typeError } from './errors.js'
 import {
     createMultiQuery,
     getMultiQueryEntries,
@@ -65,7 +66,7 @@ export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
         dumps,
         query<E extends Endpoint>(endpoint: E): IgdbQuery<E> {
             if (!isKnownEndpoint(endpoint)) {
-                throw new TypeError('Unknown IGDB endpoint.')
+                typeError('Unknown IGDB endpoint.')
             }
             return createQuery(endpoint, transport)
         },
