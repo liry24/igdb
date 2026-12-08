@@ -9,6 +9,7 @@ import {
 import { createQuery, type IgdbQuery } from './query.js'
 import type { Endpoint } from './schema.js'
 import { createTransport, type IgdbClientOptions } from './transport.js'
+import { createWebhooksClient, type IgdbWebhooksClient } from './webhooks.js'
 
 export interface IgdbClient {
     /** Choose an IGDB v4 endpoint. This does not perform any network I/O. */
@@ -32,12 +33,16 @@ export interface IgdbClient {
     multiquery<Entries extends Record<string, MultiQueryEntry>>(
         callback: (q: MultiqueryBuilder) => Entries,
     ): IgdbMultiQuery<MultiQueryResult<Entries>>
+    /** Manage IGDB webhooks (`register`, `list`, `get`, `delete`, `test`). */
+    readonly webhooks: IgdbWebhooksClient
 }
 
 /** Create a zero-dependency IGDB client using a token or Twitch client secret. */
 export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
     const transport = createTransport(options)
+    const webhooks = createWebhooksClient(transport)
     return {
+        webhooks,
         query<E extends Endpoint>(endpoint: E): IgdbQuery<E> {
             if (typeof endpoint !== 'string' || !endpoints.includes(endpoint)) {
                 throw new TypeError('Unknown IGDB endpoint.')

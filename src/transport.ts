@@ -118,8 +118,19 @@ export interface RequestOptions {
 }
 
 /** @internal */
+export interface HttpRequestInit {
+    readonly headers?: Record<string, string> | undefined
+    readonly body?: string | undefined
+}
+
 export interface Transport {
     request(endpoint: string, body: string, options?: RequestOptions, plan?: QueryPlan): Promise<unknown>
+    requestHttp(
+        method: 'GET' | 'POST' | 'DELETE',
+        path: string,
+        init: HttpRequestInit,
+        options?: RequestOptions,
+    ): Promise<unknown>
 }
 
 type Deadline = {
@@ -461,6 +472,9 @@ export function createTransport(options: IgdbClientOptions): Transport {
                     budget.dispose()
                 }
             },
+            requestHttp() {
+                return Promise.reject(new TypeError('This IGDB API is not supported in emulator mode.'))
+            },
         }
     }
 
@@ -704,125 +718,138 @@ export function createTransport(options: IgdbClientOptions): Transport {
         return await within(pending, requestBudget, 'auth')
     }
 
-    return {
-        async request(endpoint, body, requestOptions = {}) {
-            if (!/^[a-z][a-z0-9_]*(?:\/count)?$/.test(endpoint)) throw new TypeError('Invalid IGDB endpoint.')
-            if (typeof body !== 'string') throw new TypeError('The query body must be a string.')
-            const maxRetries = requestOptions.retry === undefined ? defaultRetry : normalizeRetry(requestOptions.retry)
-            const retryDelayOpt =
-                requestOptions.retryDelay === undefined
-                    ? defaultRetryDelay
-                    : validateRetryDelay(requestOptions.retryDelay)
-            const retryCodes =
-                requestOptions.retryStatusCodes === undefined
-                    ? defaultRetryStatusCodes
-                    : normalizeRetryStatusCodes(requestOptions.retryStatusCodes)
-            const budget = deadline(validateTimeout(requestOptions.timeout ?? defaultTimeout), requestOptions.signal)
-            try {
-                let staleAccessToken: string | undefined
-                let authRetries = 0
-                let transientRetries = 0
-                for (;;) {
-                    const phase = clientSecret === undefined ? 'request' : 'auth'
-                    if (budget.signal.aborted) throw budget.error(phase)
-                    // oxlint-disable-next-line no-await-in-loop -- Auth and retry attempts are inherently sequential.
-                    const token = await getToken(budget, staleAccessToken)
-                    // oxlint-disable-next-line no-await-in-loop -- Rate limiting must gate each attempt sequentially.
-                    const release = rateLimiter ? await rateLimiter.acquire(budget) : undefined
-                    try {
-                        // oxlint-disable-next-line no-await-in-loop -- Request attempt runs inside retry loop.
-                        return await json(
-                            `${baseURL}/${endpoint}`,
-                            {
-                                method: 'POST',
-                                headers: {
-                                    'Client-ID': clientId,
-                                    Authorization: `Bearer ${token.accessToken}`,
-                                    'Content-Type': 'text/plain',
-                                },
-                                body,
+    async function executeHttp(
+        method: 'GET' | 'POST' | 'DELETE',
+        path: string,
+        init: HttpRequestInit,
+        requestOptions: RequestOptions = {},
+    ): Promise<unknown> {
+        const maxRetries = requestOptions.retry === undefined ? defaultRetry : normalizeRetry(requestOptions.retry)
+        const retryDelayOpt =
+            requestOptions.retryDelay === undefined ? defaultRetryDelay : validateRetryDelay(requestOptions.retryDelay)
+        const retryCodes =
+            requestOptions.retryStatusCodes === undefined
+                ? defaultRetryStatusCodes
+                : normalizeRetryStatusCodes(requestOptions.retryStatusCodes)
+        const budget = deadline(validateTimeout(requestOptions.timeout ?? defaultTimeout), requestOptions.signal)
+        try {
+            let staleAccessToken: string | undefined
+            let authRetries = 0
+            let transientRetries = 0
+            for (;;) {
+                const phase = clientSecret === undefined ? 'request' : 'auth'
+                if (budget.signal.aborted) throw budget.error(phase)
+                // oxlint-disable-next-line no-await-in-loop -- Auth and retry attempts are inherently sequential.
+                const token = await getToken(budget, staleAccessToken)
+                // oxlint-disable-next-line no-await-in-loop -- Rate limiting must gate each attempt sequentially.
+                const release = rateLimiter ? await rateLimiter.acquire(budget) : undefined
+                try {
+                    // oxlint-disable-next-line no-await-in-loop -- Request attempt runs inside retry loop.
+                    return await json(
+                        `${baseURL}/${path}`,
+                        {
+                            method,
+                            headers: {
+                                'Client-ID': clientId,
+                                Authorization: `Bearer ${token.accessToken}`,
+                                ...init.headers,
                             },
-                            'request',
-                            budget,
-                        )
-                    } catch (error) {
-                        if (
-                            clientSecret !== undefined &&
-                            error instanceof IgdbError &&
-                            error.code === 'HTTP_ERROR' &&
-                            error.status === 401
-                        ) {
-                            if (tokenCache !== undefined) {
-                                if (authRetries === 0) {
-                                    authRetries += 1
-                                    staleAccessToken = token.accessToken
-                                    continue
-                                }
-                                // Final 401 after retry: evict only if no shared refresh is in flight and cache still holds this token.
-                                if (!dedupeAuth || !pendingCached) {
-                                    // oxlint-disable-next-line no-await-in-loop -- Evicting stale token on final 401.
-                                    const cacheKey = derivedCacheKey ?? (await resolveCacheKey(budget))
-                                    const rawCurrent = tokenCache.get(cacheKey)
-                                    const current = isPromiseLike(rawCurrent)
-                                        ? // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.get on final 401.
-                                          await within(Promise.resolve(rawCurrent), budget, 'auth')
-                                        : rawCurrent
-                                    if (!isValidToken(current) || current.accessToken === token.accessToken) {
-                                        const deletion = tokenCache.delete(cacheKey)
-                                        if (isPromiseLike(deletion)) {
-                                            // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.delete on final 401.
-                                            await within(Promise.resolve(deletion), budget, 'auth')
-                                        }
+                            ...(init.body === undefined ? {} : { body: init.body }),
+                        },
+                        'request',
+                        budget,
+                    )
+                } catch (error) {
+                    if (
+                        clientSecret !== undefined &&
+                        error instanceof IgdbError &&
+                        error.code === 'HTTP_ERROR' &&
+                        error.status === 401
+                    ) {
+                        if (tokenCache !== undefined) {
+                            if (authRetries === 0) {
+                                authRetries += 1
+                                staleAccessToken = token.accessToken
+                                continue
+                            }
+                            // Final 401 after retry: evict only if no shared refresh is in flight and cache still holds this token.
+                            if (!dedupeAuth || !pendingCached) {
+                                // oxlint-disable-next-line no-await-in-loop -- Evicting stale token on final 401.
+                                const cacheKey = derivedCacheKey ?? (await resolveCacheKey(budget))
+                                const rawCurrent = tokenCache.get(cacheKey)
+                                const current = isPromiseLike(rawCurrent)
+                                    ? // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.get on final 401.
+                                      await within(Promise.resolve(rawCurrent), budget, 'auth')
+                                    : rawCurrent
+                                if (!isValidToken(current) || current.accessToken === token.accessToken) {
+                                    const deletion = tokenCache.delete(cacheKey)
+                                    if (isPromiseLike(deletion)) {
+                                        // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.delete on final 401.
+                                        await within(Promise.resolve(deletion), budget, 'auth')
                                     }
                                 }
-                            } else {
-                                if (cached === token) {
-                                    // An older in-flight request must not evict a more recently acquired token.
-                                    cached = undefined
-                                }
-                                if (authRetries === 0) {
-                                    authRetries += 1
-                                    continue
-                                }
+                            }
+                        } else {
+                            if (cached === token) {
+                                // An older in-flight request must not evict a more recently acquired token.
+                                cached = undefined
+                            }
+                            if (authRetries === 0) {
+                                authRetries += 1
+                                continue
                             }
                         }
-
-                        if (
-                            transientRetries < maxRetries &&
-                            error instanceof IgdbError &&
-                            error.phase === 'request' &&
-                            error.code === 'HTTP_ERROR' &&
-                            error.status !== undefined &&
-                            retryCodes.has(error.status)
-                        ) {
-                            transientRetries += 1
-                            const configuredDelay =
-                                typeof retryDelayOpt === 'function'
-                                    ? retryDelayOpt({
-                                          attempt: transientRetries,
-                                          status: error.status,
-                                          retryAfter: error.retryAfter,
-                                          error,
-                                      })
-                                    : retryDelayOpt
-                            const retryAfterMs = error.retryAfter === undefined ? 0 : Math.ceil(error.retryAfter * 1000)
-                            const waitMs = Math.max(
-                                0,
-                                Number.isFinite(configuredDelay) ? configuredDelay : 0,
-                                retryAfterMs,
-                            )
-                            // oxlint-disable-next-line no-await-in-loop -- Backoff delay before the next retry attempt.
-                            await sleepWithBudget(waitMs, budget)
-                            continue
-                        }
-                        throw error
-                    } finally {
-                        release?.()
                     }
+
+                    if (
+                        transientRetries < maxRetries &&
+                        error instanceof IgdbError &&
+                        error.phase === 'request' &&
+                        error.code === 'HTTP_ERROR' &&
+                        error.status !== undefined &&
+                        retryCodes.has(error.status)
+                    ) {
+                        transientRetries += 1
+                        const configuredDelay =
+                            typeof retryDelayOpt === 'function'
+                                ? retryDelayOpt({
+                                      attempt: transientRetries,
+                                      status: error.status,
+                                      retryAfter: error.retryAfter,
+                                      error,
+                                  })
+                                : retryDelayOpt
+                        const retryAfterMs = error.retryAfter === undefined ? 0 : Math.ceil(error.retryAfter * 1000)
+                        const waitMs = Math.max(0, Number.isFinite(configuredDelay) ? configuredDelay : 0, retryAfterMs)
+                        // oxlint-disable-next-line no-await-in-loop -- Backoff delay before the next retry attempt.
+                        await sleepWithBudget(waitMs, budget)
+                        continue
+                    }
+                    throw error
+                } finally {
+                    release?.()
                 }
-            } finally {
-                budget.dispose()
             }
+        } finally {
+            budget.dispose()
+        }
+    }
+
+    return {
+        request(endpoint, body, requestOptions) {
+            if (!/^[a-z][a-z0-9_]*(?:\/count)?$/.test(endpoint)) {
+                return Promise.reject(new TypeError('Invalid IGDB endpoint.'))
+            }
+            if (typeof body !== 'string') {
+                return Promise.reject(new TypeError('The query body must be a string.'))
+            }
+            return executeHttp('POST', endpoint, { headers: { 'Content-Type': 'text/plain' }, body }, requestOptions)
+        },
+        requestHttp(method, path, init, requestOptions) {
+            if (typeof path !== 'string' || !/^[a-z0-9_/?=&-]+$/i.test(path) || path.includes('..')) {
+                return Promise.reject(new TypeError('Invalid IGDB API path.'))
+            }
+            return executeHttp(method, path, init, requestOptions)
         },
     }
 }
