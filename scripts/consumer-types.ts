@@ -1,11 +1,27 @@
 // Compiled against package.json exports and dist/index.d.ts + dist/emulator.d.ts + dist/vitehub.d.ts, never src/*.
 // This file is checked in both NodeNext and Bundler mode without @types/node.
-import { and, arrayOverlaps, createIgdbClient, createMemoryTokenCache, desc, eq, gte } from '@liry24/igdb'
+import {
+    and,
+    arrayEquals,
+    arrayNotContains,
+    arrayNotOverlaps,
+    arrayOverlaps,
+    contains,
+    createIgdbClient,
+    createMemoryTokenCache,
+    desc,
+    eq,
+    getIgdbAccessToken,
+    gte,
+    startsWith,
+} from '@liry24/igdb'
 import type { Endpoint, Game, IgdbEmulator, IgdbToken, IgdbTokenCache } from '@liry24/igdb'
 import { createIgdbEmulator, defaultEmulatorAliases, defaultEmulatorDataset } from '@liry24/igdb/emulator'
 import type { EmulatorDataset, IgdbEmulatorOptions, IgdbEmulatorQueryContext } from '@liry24/igdb/emulator'
 import { igdbImageUrl } from '@liry24/igdb/images'
 import type { IgdbImageFormat, IgdbImageSize, IgdbImageUrlOptions } from '@liry24/igdb/images'
+import { decodeTagNumber, encodeTagNumber, TAG_TYPES } from '@liry24/igdb/tags'
+import type { DecodedIgdbTagNumber, IgdbTagType, IgdbTagTypeId } from '@liry24/igdb/tags'
 import { resetIgdbEmulator, setIgdbEmulator } from '@liry24/igdb/testing'
 import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb } from '@liry24/igdb/vitehub'
 import type {
@@ -18,6 +34,8 @@ import type {
     ViteHubIgdbClient,
     ViteHubKvLike,
 } from '@liry24/igdb/vitehub'
+import { verifyWebhookRequest, verifyWebhookSecret } from '@liry24/igdb/webhooks'
+import type { IgdbWebhookEvent, VerifyWebhookOptions, VerifyWebhookResult, WebhookRequest } from '@liry24/igdb/webhooks'
 
 const fetchMock: typeof fetch = async () => new Response('[]', { headers: { 'Content-Type': 'application/json' } })
 
@@ -217,3 +235,61 @@ hubClient.query('games').fields('cover.not_a_field')
 
 // @ts-expect-error Search is rejected on non-searchable endpoints in useIgdb().
 hubClient.query('covers').search('zelda')
+
+// New core API consumer checks (exclude, count, multiquery, paginate, getIgdbAccessToken, webhooks, dumps)
+const excludedRows = await emulatedClient.query('games').fields('*').exclude('summary').limit(1)
+type ExcludedRow = (typeof excludedRows)[number]
+// @ts-expect-error Excluded field is omitted from the projected result type.
+void (excludedRows[0] as ExcludedRow).summary
+const gameCount: number = await emulatedClient
+    .query('games')
+    .where((g) =>
+        and(
+            startsWith(g.name, 'E'),
+            contains(g.name, 'Ring', { caseSensitive: false }),
+            arrayEquals(g.platforms, [6]),
+            arrayNotContains(g.platforms, [48]),
+            arrayNotOverlaps(g.themes, [42]),
+        ),
+    )
+    .count()
+void gameCount
+
+const mqRes = await emulatedClient.multiquery((q) => ({
+    total: q('games').count(),
+    items: q('games').fields('id', 'name').limit(2),
+}))
+export type MultiQueryTotal = Expect<Equal<typeof mqRes.total, number>>
+
+for await (const page of emulatedClient.query('games').fields('id').paginate({ pageSize: 5, maxPages: 1 })) {
+    const firstId: number | undefined = page[0]?.id
+    void firstId
+}
+
+const tokenPromise: Promise<IgdbToken> = getIgdbAccessToken({
+    clientId: 'consumer-check',
+    clientSecret: 'consumer-secret',
+    fetch: fetchMock,
+})
+void tokenPromise
+void client.webhooks.list()
+void client.dumps.list()
+
+// @liry24/igdb/tags consumer checks
+const tagType: IgdbTagType = 'genre'
+const tagTypeId: IgdbTagTypeId = TAG_TYPES.genre
+const encodedTag: number = encodeTagNumber(tagType, 5)
+const decodedTag: DecodedIgdbTagNumber = decodeTagNumber(encodeTagNumber(tagTypeId, 5))
+void encodedTag
+void decodedTag
+
+// @liry24/igdb/webhooks consumer checks
+const secretOk: boolean = verifyWebhookSecret('a', 'a')
+const verifyOpts: VerifyWebhookOptions = { secret: 'secret', maxBodyBytes: 1024, allowedEndpoints: ['games'] }
+const webhookReq: WebhookRequest = new Request('https://example.com/hook', { method: 'POST', body: '{}' })
+const verified: VerifyWebhookResult = await verifyWebhookRequest(webhookReq, verifyOpts)
+if (verified.ok) {
+    const event: IgdbWebhookEvent = verified.event
+    void event
+}
+void secretOk

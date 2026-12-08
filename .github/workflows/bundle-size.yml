@@ -36,12 +36,22 @@ jobs:
               with:
                   path: head
                   persist-credentials: false
-                  ref: ${{ github.event.pull_request.head.sha }}
-                  repository: ${{ github.event.pull_request.head.repo.full_name }}
             - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
               with:
                   node-version-file: head/.node-version
                   package-manager-cache: false
+            - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  path: ${{ runner.temp }}/pm-cache
+                  key: downloads-${{ runner.os }}-upm-1.5.1-${{ hashFiles('head/upm.lock', 'base/upm.lock') }}
+                  restore-keys: downloads-${{ runner.os }}-upm-1.5.1-
+            - name: Configure package manager cache
+              env:
+                  UPM_STORE: ${{ runner.temp }}/pm-cache/upm
+                  npm_config_cache: ${{ runner.temp }}/pm-cache/npm
+              run: |
+                  echo "UPM_STORE=$UPM_STORE" >> "$GITHUB_ENV"
+                  echo "npm_config_cache=$npm_config_cache" >> "$GITHUB_ENV"
             - name: Install upm
               run: npm install --global --ignore-scripts upm@1.5.1
             - name: Build base

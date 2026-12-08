@@ -15,15 +15,38 @@ interface BundleReport {
     readonly results: readonly BundleMeasurement[]
 }
 
-const ENTRYPOINTS: readonly { readonly name: string; readonly file: string }[] = [
-    { name: '@liry24/igdb', file: 'dist/index.js' },
-    { name: '@liry24/igdb/emulator', file: 'dist/emulator.js' },
-    { name: '@liry24/igdb/images', file: 'dist/images.js' },
-    { name: '@liry24/igdb/tags', file: 'dist/tags.js' },
-    { name: '@liry24/igdb/testing', file: 'dist/testing.js' },
-    { name: '@liry24/igdb/vitehub', file: 'dist/vitehub.js' },
-    { name: '@liry24/igdb/webhooks', file: 'dist/webhooks.js' },
-]
+interface Entrypoint {
+    readonly name: string
+    readonly file: string
+}
+
+async function resolveEntrypoints(packageRoot: string): Promise<readonly Entrypoint[]> {
+    const raw: unknown = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'))
+    if (typeof raw !== 'object' || raw === null || !('name' in raw) || typeof raw.name !== 'string') {
+        throw new Error(`Invalid package.json under ${packageRoot}`)
+    }
+    const pkgName = raw.name
+    const exportsField = 'exports' in raw ? raw.exports : undefined
+    if (typeof exportsField !== 'object' || exportsField === null) {
+        return [{ name: pkgName, file: 'dist/index.js' }]
+    }
+    const entries: Entrypoint[] = []
+    for (const [subpath, target] of Object.entries(exportsField)) {
+        const defaultPath =
+            typeof target === 'string'
+                ? target
+                : typeof target === 'object' &&
+                    target !== null &&
+                    'default' in target &&
+                    typeof target.default === 'string'
+                  ? target.default
+                  : undefined
+        if (!defaultPath) continue
+        const name = subpath === '.' ? pkgName : `${pkgName}${subpath.slice(1)}`
+        entries.push({ name, file: defaultPath.replace(/^\.\//, '') })
+    }
+    return entries
+}
 
 const cliArgs = process.argv.slice(2)
 
@@ -62,8 +85,9 @@ function formatDelta(delta: number): string {
 }
 
 async function measure(packageRoot: string): Promise<BundleReport> {
+    const entrypoints = await resolveEntrypoints(packageRoot)
     const results: BundleMeasurement[] = []
-    for (const entry of ENTRYPOINTS) {
+    for (const entry of entrypoints) {
         const filePath = join(packageRoot, entry.file)
         if (!existsSync(filePath)) continue
         // oxlint-disable-next-line no-await-in-loop -- Entrypoint list is small and read sequentially for deterministic order.

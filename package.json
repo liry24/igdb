@@ -66,7 +66,7 @@
     "scripts": {
         "build": "tsdown",
         "bundle:size": "node scripts/measure-bundles.ts",
-        "preview:package": "npx --yes pkg-pr-new publish . --compact --previewVersion",
+        "preview:package": "npx --yes --ignore-scripts pkg-pr-new@0.0.95 publish . --compact --previewVersion",
         "check": "npm run schema:check && npm run lint && npm run format:check && npm run typecheck && npm test && npm run build && npm run typecheck:package && npm run pack:check",
         "schema:generate": "node scripts/generate-schema.ts",
         "schema:check": "node scripts/generate-schema.ts --check",
@@ -75,7 +75,7 @@
         "format:check": "oxfmt --check .",
         "lint": "oxlint .",
         "lint:fix": "oxlint --fix .",
-        "typecheck": "tsrs --noEmit",
+        "typecheck": "tsrs --noEmit && tsrs -p tsconfig.build.json --noEmit",
         "typecheck:package": "tsrs -p tsconfig.consumer.json && tsrs -p tsconfig.consumer.json --module ESNext --moduleResolution Bundler",
         "test": "vitest run",
         "test:watch": "vitest",
