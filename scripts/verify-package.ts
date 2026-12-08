@@ -143,8 +143,7 @@ async function verify(): Promise<void> {
     assert(isRecord(manifest), 'The package manifest must be an object')
     assert.equal(manifest.name, '@liry24/igdb')
     assert(typeof manifest.version === 'string', 'The package version must be a string')
-    const version = /^(0|[1-9]\d*)\./.exec(manifest.version)
-    assert(version, 'The package version must include an IGDB API major')
+    assert(/^(0|[1-9]\d*)\./.test(manifest.version), 'The package version must be a valid semver string')
     const githubRef = process.env.GITHUB_REF
     if (externalArchive !== undefined && githubRef?.startsWith('refs/tags/v')) {
         assert.equal(
@@ -194,18 +193,26 @@ async function verify(): Promise<void> {
     const vitehubDeclarations = entries.get('package/dist/vitehub.d.ts')!
     const imagesRuntime = entries.get('package/dist/images.js')!
     const imagesDeclarations = entries.get('package/dist/images.d.ts')!
+    const tagsRuntime = entries.get('package/dist/tags.js')!
+    const tagsDeclarations = entries.get('package/dist/tags.d.ts')!
+    const webhooksRuntime = entries.get('package/dist/webhooks.js')!
+    const webhooksDeclarations = entries.get('package/dist/webhooks.d.ts')!
     const testingRuntime = entries.get('package/dist/testing.js')!
     const testingDeclarations = entries.get('package/dist/testing.d.ts')!
     assert(runtime.length > 0 && declarations.length > 0, 'Main build output must not be empty')
     assert(emulatorRuntime.length > 0 && emulatorDeclarations.length > 0, 'Emulator build output must not be empty')
     assert(vitehubRuntime.length > 0 && vitehubDeclarations.length > 0, 'ViteHub build output must not be empty')
     assert(imagesRuntime.length > 0 && imagesDeclarations.length > 0, 'Images build output must not be empty')
+    assert(tagsRuntime.length > 0 && tagsDeclarations.length > 0, 'Tags build output must not be empty')
+    assert(webhooksRuntime.length > 0 && webhooksDeclarations.length > 0, 'Webhooks build output must not be empty')
     assert(testingRuntime.length > 0 && testingDeclarations.length > 0, 'Testing build output must not be empty')
 
     const runtimeText = runtime.toString('utf8')
     const emulatorText = emulatorRuntime.toString('utf8')
     const vitehubText = vitehubRuntime.toString('utf8')
     const imagesText = imagesRuntime.toString('utf8')
+    const tagsText = tagsRuntime.toString('utf8')
+    const webhooksText = webhooksRuntime.toString('utf8')
     const testingText = testingRuntime.toString('utf8')
     for (const fixtureToken of ['street-fighter-6', 'hollow-knight-silksong', 'monster-hunter-wilds', 'valorant']) {
         assert(!runtimeText.includes(fixtureToken), `Main bundle must not include emulator fixture "${fixtureToken}"`)
@@ -270,6 +277,39 @@ async function verify(): Promise<void> {
         'https://images.igdb.com/igdb/image/upload/t_thumb/co1wyy.webp',
     )
     assert.equal(imagesApi.igdbImageUrl('../co1wyy', 'thumb'), undefined)
+
+    // The tags and webhooks subpaths are standalone zero-import bundles.
+    const tagsModule = await evaluateStandaloneModule(tagsText, 'tags', context)
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated tags build is exercised against the source module's public contract.
+    const tagsApi = tagsModule.namespace as typeof import('../src/tags.js')
+    assert.equal(tagsApi.encodeTagNumber('genre', 5), 268_435_461)
+    assert.equal(
+        JSON.stringify(tagsApi.decodeTagNumber(268_435_461)),
+        JSON.stringify({ type: 'genre', typeId: 1, id: 5 }),
+    )
+
+    const webhooksModule = await evaluateStandaloneModule(webhooksText, 'webhooks', context)
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The isolated webhooks build is exercised against the source module's public contract.
+    const webhooksApi = webhooksModule.namespace as typeof import('../src/webhooks.js')
+    assert.equal(webhooksApi.verifyWebhookSecret('top-secret', 'top-secret'), true)
+    assert.equal(webhooksApi.verifyWebhookSecret('wrong', 'top-secret'), false)
+    const webhookRes = await webhooksApi.verifyWebhookRequest(
+        new Request('https://example.com/hook', {
+            method: 'POST',
+            headers: {
+                'x-secret': 'top-secret',
+                'user-agent': 'IGDB-Webhook-Bot',
+                'x-endpoint': 'games',
+                'x-operation': 'delete',
+            },
+            body: JSON.stringify({ id: '42' }),
+        }),
+        { secret: 'top-secret' },
+    )
+    assert.equal(
+        JSON.stringify(webhookRes),
+        JSON.stringify({ ok: true, event: { endpoint: 'games', operation: 'delete', payload: { id: 42 } } }),
+    )
 
     let currentServerEnv: Record<string, unknown> = {
         igdb: {
@@ -479,8 +519,8 @@ async function verify(): Promise<void> {
     const executed = await query.execute({ signal: new AbortController().signal, timeout: 5_000 })
     assert.equal(requestUrls.length, 2)
     assert.equal(executed[0]?.id, 1)
-    const expectedUrl = `https://api.igdb.com/v${version[1]}/games`
-    assert.deepEqual(requestUrls, [expectedUrl, expectedUrl], 'The package major must match the IGDB API version')
+    const expectedUrl = 'https://api.igdb.com/v4/games'
+    assert.deepEqual(requestUrls, [expectedUrl, expectedUrl], 'Requests must target the IGDB API v4 endpoint')
 
     // Smoke-test the automatic Workers token cache across the packed bundle.
     let authCalls = 0
@@ -514,6 +554,20 @@ async function verify(): Promise<void> {
     assert.equal(sf6[0]?.id, 191692)
     assert.equal(sf6[0]?.slug, 'street-fighter-6')
     assert.equal(typeof sf6[0]?.cover?.image_id, 'string')
+    const excluded = await emulated.query('games').fields('*').exclude('platforms').limit(1)
+    assert.equal('platforms' in (excluded[0] ?? {}), false)
+    assert.equal(await emulated.query('games').count(), 15)
+    const mqResult = await emulated.multiquery((q) => ({
+        total: q('games').count(),
+        top: q('games').fields('id', 'name').limit(2),
+    }))
+    assert.equal(mqResult.total, 15)
+    assert.equal(mqResult.top.length, 2)
+    let pagedCount = 0
+    for await (const page of emulated.query('games').fields('id').paginate({ pageSize: 10, maxPages: 2 })) {
+        pagedCount += page.length
+    }
+    assert.equal(pagedCount, 15)
 
     // Smoke-test @liry24/igdb/vitehub across dist/vitehub.js, dist/index.js, and dist/emulator.js.
     const declaredEnv = vitehubApi.igdbEnv()
@@ -628,6 +682,9 @@ async function verify(): Promise<void> {
             vitehubDeclarationBytes: vitehubDeclarations.length,
             imagesBytes: imagesRuntime.length,
             imagesGzipBytes: gzipSync(imagesRuntime).length,
+            tagsBytes: tagsRuntime.length,
+            webhooksBytes: webhooksRuntime.length,
+            webhooksDeclarationBytes: webhooksDeclarations.length,
             testingBytes: testingRuntime.length,
             totalDeclarationBytes,
             unpackedBytes,

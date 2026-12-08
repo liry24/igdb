@@ -90,7 +90,7 @@ jobs:
                   sha=$(git rev-parse HEAD)
                   run_id=""
                   for attempt in {1..60}; do
-                    run_id=$(gh run list --workflow ci.yml --commit "$sha" --event push --limit 1 --json databaseId --jq '.[0].databaseId')
+                    run_id=$(gh run list --workflow ci.yml --commit "$sha" --limit 20 --json databaseId,event --jq '[.[] | select(.event == "push" or .event == "workflow_dispatch")][0].databaseId')
                     if [[ -n "$run_id" && "$run_id" != null ]]; then break; fi
                     sleep 5
                   done
