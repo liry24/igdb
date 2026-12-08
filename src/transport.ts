@@ -199,27 +199,57 @@ function validateTimeout(value: number): number {
     return value
 }
 
-function validateBaseURL(value: string | undefined): string {
-    if (value === undefined) return DEFAULT_BASE_URL
+const LOOPBACK_HOSTS: ReadonlySet<string> = /* @__PURE__ */ new Set(['localhost', '127.0.0.1', '[::1]'])
+const CREDENTIAL_PATTERN = /^[\x21-\x7e]+$/
+
+function assertCredentialString(value: unknown, label: string): asserts value is string {
+    if (typeof value !== 'string' || value.length === 0 || !CREDENTIAL_PATTERN.test(value)) {
+        throw new TypeError(
+            `${label} must be a non-empty printable ASCII string without whitespace or control characters.`,
+        )
+    }
+}
+
+/** @internal */
+export function validateURL(
+    value: string | undefined,
+    fallback: string,
+    label: 'baseURL' | 'tokenURL',
+    stripTrailingSlash: boolean,
+): string {
+    if (value === undefined) return fallback
     if (typeof value !== 'string' || !value.trim()) {
-        throw new TypeError('baseURL must be a non-empty HTTP(S) URL string.')
+        throw new TypeError(`${label} must be a non-empty HTTPS URL string.`)
+    }
+    if (value.includes('?') || value.includes('#')) {
+        throw new TypeError(`${label} must not include query parameters or a hash fragment.`)
     }
     let parsed: URL
     try {
         parsed = new URL(value)
     } catch {
-        throw new TypeError('baseURL must be a valid HTTP(S) URL.')
+        throw new TypeError(`${label} must be a valid HTTPS URL.`)
     }
-    if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
-        throw new TypeError('baseURL must use http: or https: without embedded credentials.')
+    if (parsed.username || parsed.password) {
+        throw new TypeError(`${label} must not include embedded credentials.`)
+    }
+    const isHttpLoopback = parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())
+    if (parsed.protocol !== 'https:' && !isHttpLoopback) {
+        throw new TypeError(`${label} must use https: (http: is only allowed for loopback hosts).`)
     }
     if (parsed.search || parsed.hash) {
-        throw new TypeError('baseURL must not include query parameters or a hash fragment.')
+        throw new TypeError(`${label} must not include query parameters or a hash fragment.`)
     }
-    return parsed.toString().replace(/\/+$/, '')
+    const normalized = `${parsed.origin}${parsed.pathname}`
+    return stripTrailingSlash ? normalized.replace(/\/+$/, '') : normalized
 }
 
-function normalizeRetry(value: number | false | undefined): number {
+function validateBaseURL(value: string | undefined): string {
+    return validateURL(value, DEFAULT_BASE_URL, 'baseURL', true)
+}
+
+/** @internal */
+export function normalizeRetry(value: number | false | undefined): number {
     if (value === undefined || value === false) return 0
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
         throw new TypeError('retry must be false or a non-negative safe integer.')
@@ -227,7 +257,8 @@ function normalizeRetry(value: number | false | undefined): number {
     return value
 }
 
-function validateRetryDelay(
+/** @internal */
+export function validateRetryDelay(
     value: number | ((context: IgdbRetryContext) => number) | undefined,
 ): number | ((context: IgdbRetryContext) => number) {
     if (value === undefined) return 0
@@ -238,7 +269,8 @@ function validateRetryDelay(
     return value
 }
 
-function normalizeRetryStatusCodes(codes: readonly number[] | undefined): ReadonlySet<number> {
+/** @internal */
+export function normalizeRetryStatusCodes(codes: readonly number[] | undefined): ReadonlySet<number> {
     if (codes === undefined) return new Set(DEFAULT_RETRY_STATUS_CODES)
     if (
         !Array.isArray(codes) ||
@@ -270,7 +302,8 @@ interface RateLimiter {
     acquire(budget: Deadline): Promise<() => void>
 }
 
-function createRateLimiter(option: boolean | IgdbRateLimitOptions | undefined): RateLimiter | undefined {
+/** @internal */
+export function createRateLimiter(option: boolean | IgdbRateLimitOptions | undefined): RateLimiter | undefined {
     if (option === undefined || option === false) return undefined
     if (option !== true && (typeof option !== 'object' || option === null || Array.isArray(option))) {
         throw new TypeError('rateLimit must be a boolean or an options object.')
@@ -387,7 +420,7 @@ async function deriveTokenCacheKey(clientId: string, clientSecret: string): Prom
     if (!subtle) {
         throw new IgdbError('NETWORK_ERROR', 'auth')
     }
-    const bytes = new TextEncoder().encode(`${clientId}\0${clientSecret}`)
+    const bytes = new TextEncoder().encode(`${clientId.length}:${clientId}:${clientSecret}`)
     const digest = await subtle.digest('SHA-256', bytes)
     const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
     return `igdb:token:v1:${hex}`
@@ -547,10 +580,15 @@ async function requestTwitchToken(
     ) {
         throw new IgdbError('INVALID_RESPONSE', 'auth')
     }
+    const now = Date.now()
     const lifetime = data.expires_in * 1000
+    const expiresAt = now + lifetime - Math.min(60_000, lifetime / 10)
+    if (!Number.isFinite(expiresAt) || expiresAt <= now) {
+        throw new IgdbError('INVALID_RESPONSE', 'auth')
+    }
     return {
         accessToken: data.access_token,
-        expiresAt: Date.now() + lifetime - Math.min(60_000, lifetime / 10),
+        expiresAt,
     }
 }
 
@@ -577,16 +615,12 @@ export async function getIgdbAccessToken(options: GetIgdbAccessTokenOptions): Pr
         throw new TypeError('getIgdbAccessToken() requires an options object.')
     }
     const { clientId, clientSecret } = options
-    if (typeof clientId !== 'string' || !clientId.trim() || /[\r\n]/.test(clientId)) {
-        throw new TypeError('clientId must be a non-empty string without line breaks.')
-    }
-    if (typeof clientSecret !== 'string' || !clientSecret.trim() || /[\r\n]/.test(clientSecret)) {
-        throw new TypeError('clientSecret must be a non-empty string without line breaks.')
-    }
+    assertCredentialString(clientId, 'clientId')
+    assertCredentialString(clientSecret, 'clientSecret')
     if (options.fetch !== undefined && typeof options.fetch !== 'function') {
         throw new TypeError('fetch must be a function.')
     }
-    const tokenURL = options.tokenURL === undefined ? DEFAULT_TOKEN_URL : validateBaseURL(options.tokenURL)
+    const tokenURL = validateURL(options.tokenURL, DEFAULT_TOKEN_URL, 'tokenURL', false)
     const budget = deadline(validateTimeout(options.timeout ?? 10_000), options.signal)
     try {
         return await requestTwitchToken(options.fetch ?? globalThis.fetch, tokenURL, clientId, clientSecret, budget)
@@ -597,6 +631,9 @@ export async function getIgdbAccessToken(options: GetIgdbAccessTokenOptions): Pr
 
 /** @internal */
 export function createTransport(options: IgdbClientOptions): Transport {
+    if (typeof options !== 'object' || options === null) {
+        throw new TypeError('createIgdbClient() requires an options object.')
+    }
     const defaultTimeout = validateTimeout(options.timeout ?? 10_000)
 
     if ('emulator' in options && options.emulator !== undefined) {
@@ -639,15 +676,14 @@ export function createTransport(options: IgdbClientOptions): Transport {
     }
 
     const { clientId, accessToken, clientSecret } = options
-    if (typeof clientId !== 'string' || !clientId.trim() || /[\r\n]/.test(clientId)) {
-        throw new TypeError('clientId must be a non-empty string without line breaks.')
-    }
+    assertCredentialString(clientId, 'clientId')
     if ((accessToken !== undefined) === (clientSecret !== undefined)) {
         throw new TypeError('Provide exactly one of accessToken or clientSecret.')
     }
     const credential = accessToken ?? clientSecret
-    if (typeof credential !== 'string' || !credential.trim() || /[\r\n]/.test(credential)) {
-        throw new TypeError('The authentication credential must be a non-empty string without line breaks.')
+    assertCredentialString(credential, 'The authentication credential')
+    if (options.fetch !== undefined && typeof options.fetch !== 'function') {
+        throw new TypeError('fetch must be a function.')
     }
     const rawTokenCache: unknown = Reflect.get(options, 'tokenCache')
     const rawDedupeAuth: unknown = Reflect.get(options, 'dedupeAuth')
@@ -841,6 +877,7 @@ export function createTransport(options: IgdbClientOptions): Transport {
                 if (budget.signal.aborted) throw budget.error(phase)
                 // oxlint-disable-next-line no-await-in-loop -- Auth and retry attempts are inherently sequential.
                 const token = await getToken(budget, staleAccessToken)
+                staleAccessToken = undefined
                 // oxlint-disable-next-line no-await-in-loop -- Rate limiting must gate each attempt sequentially.
                 const release = rateLimiter ? await rateLimiter.acquire(budget) : undefined
                 try {
@@ -851,9 +888,9 @@ export function createTransport(options: IgdbClientOptions): Transport {
                             {
                                 method,
                                 headers: {
+                                    ...init.headers,
                                     'Client-ID': clientId,
                                     Authorization: `Bearer ${token.accessToken}`,
-                                    ...init.headers,
                                 },
                                 ...(init.body === undefined ? {} : { body: init.body }),
                             },
@@ -878,31 +915,39 @@ export function createTransport(options: IgdbClientOptions): Transport {
                             }
                             // Final 401 after retry: evict only if no shared refresh is in flight and cache still holds this token.
                             if (!dedupeAuth || !pendingCached) {
-                                // oxlint-disable-next-line no-await-in-loop -- Evicting stale token on final 401.
-                                const cacheKey = derivedCacheKey ?? (await resolveCacheKey(budget))
-                                const rawCurrent = tokenCache.get(cacheKey)
-                                const current = isPromiseLike(rawCurrent)
-                                    ? // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.get on final 401.
-                                      await within(Promise.resolve(rawCurrent), budget, 'auth')
-                                    : rawCurrent
-                                if (!isValidToken(current) || current.accessToken === token.accessToken) {
-                                    const deletion = tokenCache.delete(cacheKey)
-                                    if (isPromiseLike(deletion)) {
-                                        // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.delete on final 401.
-                                        await within(Promise.resolve(deletion), budget, 'auth')
+                                try {
+                                    // oxlint-disable-next-line no-await-in-loop -- Evicting stale token on final 401.
+                                    const cacheKey = derivedCacheKey ?? (await resolveCacheKey(budget))
+                                    const rawCurrent = tokenCache.get(cacheKey)
+                                    const current = isPromiseLike(rawCurrent)
+                                        ? // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.get on final 401.
+                                          await within(Promise.resolve(rawCurrent), budget, 'auth')
+                                        : rawCurrent
+                                    if (
+                                        (!dedupeAuth || !pendingCached) &&
+                                        (!isValidToken(current) || current.accessToken === token.accessToken)
+                                    ) {
+                                        const deletion = tokenCache.delete(cacheKey)
+                                        if (isPromiseLike(deletion)) {
+                                            // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.delete on final 401.
+                                            await within(Promise.resolve(deletion), budget, 'auth')
+                                        }
                                     }
+                                } catch {
+                                    // Never mask the original 401 HTTP_ERROR with a cache eviction failure.
                                 }
                             }
-                        } else {
-                            if (cached === token) {
-                                // An older in-flight request must not evict a more recently acquired token.
-                                cached = undefined
-                            }
-                            if (authRetries === 0) {
-                                authRetries += 1
-                                continue
-                            }
+                            throw error
                         }
+                        if (cached === token) {
+                            // An older in-flight request must not evict a more recently acquired token.
+                            cached = undefined
+                        }
+                        if (authRetries === 0) {
+                            authRetries += 1
+                            continue
+                        }
+                        throw error
                     }
 
                     if (
@@ -961,7 +1006,13 @@ export function createTransport(options: IgdbClientOptions): Transport {
             return executeHttp('POST', endpoint, { headers: { 'Content-Type': 'text/plain' }, body }, requestOptions)
         },
         requestHttp(method, path, init, requestOptions) {
-            if (typeof path !== 'string' || !/^[a-z0-9_/?=&-]+$/i.test(path) || path.includes('..')) {
+            if (method !== 'GET' && method !== 'POST' && method !== 'DELETE') {
+                return Promise.reject(new TypeError('Unsupported HTTP method.'))
+            }
+            if (
+                typeof path !== 'string' ||
+                !/^[a-z0-9][a-z0-9_-]*(?:\/[a-z0-9_-]+)*\/?(?:\?[a-z0-9_=&-]+)?$/i.test(path)
+            ) {
                 return Promise.reject(new TypeError('Invalid IGDB API path.'))
             }
             return executeHttp(method, path, init, requestOptions)

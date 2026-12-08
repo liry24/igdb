@@ -908,7 +908,7 @@ describe('getIgdbAccessToken()', () => {
             },
         })
 
-        expect(capturedUrl).toBe('https://auth.example.com/oauth2/token')
+        expect(capturedUrl).toBe('https://auth.example.com/oauth2/token/')
         expect(capturedBody).toBe('client_id=cid&client_secret=csec&grant_type=client_credentials')
         expect(token.accessToken).toBe('sample-token')
         expect(token.expiresAt).toBeGreaterThan(Date.now())
@@ -1034,5 +1034,54 @@ describe('rateLimiter and retry edge cases', () => {
                 rateLimit: 'true',
             }),
         ).toThrow(TypeError)
+    })
+})
+
+describe('transport auth and URL security hardening', () => {
+    it('rejects trailing ?/# in baseURL, non-loopback http:, and control/whitespace in credentials', () => {
+        expect(() =>
+            createIgdbClient({ clientId: 'id', accessToken: 'token', baseURL: 'https://proxy.example.com/v4?' }),
+        ).toThrow(TypeError)
+        expect(() =>
+            createIgdbClient({ clientId: 'id', accessToken: 'token', baseURL: 'https://proxy.example.com/v4#' }),
+        ).toThrow(TypeError)
+        expect(() =>
+            createIgdbClient({ clientId: 'id', accessToken: 'token', baseURL: 'http://proxy.example.com/v4' }),
+        ).toThrow(TypeError)
+        // Loopback http: is allowed for local dev/testing
+        expect(() =>
+            createIgdbClient({ clientId: 'id', accessToken: 'token', baseURL: 'http://127.0.0.1:8787/v4' }),
+        ).not.toThrow()
+        expect(() => createIgdbClient({ clientId: 'a\0b', accessToken: 'token' })).toThrow(TypeError)
+        expect(() => createIgdbClient({ clientId: ' id ', accessToken: 'token' })).toThrow(TypeError)
+        // @ts-expect-error invalid null options
+        expect(() => createIgdbClient(null)).toThrow(TypeError)
+    })
+
+    it('does not double-retry 401 when retryStatusCodes includes 401', async () => {
+        let authCalls = 0
+        let apiCalls = 0
+        const igdb = createIgdbClient({
+            clientId: 'cid',
+            clientSecret: 'csec',
+            retry: 3,
+            retryStatusCodes: [401, 503],
+            fetch: async (input) => {
+                const url = typeof input === 'string' ? input : ''
+                if (url.includes('oauth2/token')) {
+                    authCalls += 1
+                    return new Response(JSON.stringify({ access_token: `tok-${authCalls}`, expires_in: 3600 }), {
+                        status: 200,
+                        headers: { 'content-type': 'application/json' },
+                    })
+                }
+                apiCalls += 1
+                return new Response('unauthorized', { status: 401 })
+            },
+        })
+
+        await expect(igdb.query('games')).rejects.toMatchObject({ code: 'HTTP_ERROR', status: 401 })
+        expect(authCalls).toBe(2)
+        expect(apiCalls).toBe(2)
     })
 })
