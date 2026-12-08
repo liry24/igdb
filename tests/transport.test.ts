@@ -937,3 +937,102 @@ describe('getIgdbAccessToken()', () => {
         ).rejects.toMatchObject({ code: 'INVALID_RESPONSE', phase: 'auth' })
     })
 })
+
+describe('rateLimiter and retry edge cases', () => {
+    it('does not deadlock queued waiters when an awakened waiter aborts during window sleep', async () => {
+        let calls = 0
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            rateLimit: { maxPerSecond: 1, maxConcurrent: 1 },
+            fetch: async () => {
+                calls += 1
+                await new Promise((resolve) => setTimeout(resolve, 10))
+                return new Response(JSON.stringify([{ id: calls }]), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            },
+        })
+
+        const req1 = igdb.query('games').execute()
+        const req2Controller = new AbortController()
+        const req2 = igdb.query('games').execute({ signal: req2Controller.signal })
+        const req3 = igdb.query('games').execute({ timeout: 2_500 })
+
+        await req1
+        setTimeout(() => req2Controller.abort(), 20)
+        await expect(req2).rejects.toMatchObject({ code: 'ABORTED', phase: 'request' })
+        expect(await req3).toEqual([{ id: 2 }])
+    })
+
+    it('releases rateLimit concurrency slots before sleeping for retry backoff', async () => {
+        let calls = 0
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            rateLimit: { maxPerSecond: 10, maxConcurrent: 1 },
+            retry: 1,
+            retryDelay: 80,
+            fetch: async () => {
+                calls += 1
+                if (calls === 1) return new Response('retry', { status: 503 })
+                return new Response(JSON.stringify([{ id: calls }]), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            },
+        })
+
+        const p1 = igdb.query('games').execute()
+        await new Promise((resolve) => setTimeout(resolve, 15))
+        // p2 must complete while p1 is still in its 80ms retry backoff (slot released)
+        const r2 = await igdb.query('games').execute()
+        expect(r2).toEqual([{ id: 2 }])
+        expect(await p1).toEqual([{ id: 3 }])
+    })
+
+    it('preserves original 429 error instead of timing out when Retry-After exceeds remaining budget or overflows', async () => {
+        let calls = 0
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            timeout: 200,
+            retry: 2,
+            fetch: async () => {
+                calls += 1
+                return new Response('limited', { status: 429, headers: { 'retry-after': '60' } })
+            },
+        })
+
+        await expect(igdb.query('games')).rejects.toMatchObject({
+            code: 'HTTP_ERROR',
+            status: 429,
+            retryAfter: 60,
+        })
+        expect(calls).toBe(1)
+
+        const igdbOverflow = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            retry: 2,
+            retryDelay: () => Number.POSITIVE_INFINITY,
+            fetch: async () => new Response('down', { status: 503 }),
+        })
+        await expect(igdbOverflow.query('games')).rejects.toMatchObject({ code: 'HTTP_ERROR', status: 503 })
+    })
+
+    it('rejects non-integer maxPerSecond and non-object rateLimit values', () => {
+        expect(() =>
+            createIgdbClient({ clientId: 'id', accessToken: 'token', rateLimit: { maxPerSecond: 0.5 } }),
+        ).toThrow(TypeError)
+        expect(() =>
+            createIgdbClient({
+                clientId: 'id',
+                accessToken: 'token',
+                // @ts-expect-error invalid rateLimit type
+                rateLimit: 'true',
+            }),
+        ).toThrow(TypeError)
+    })
+})
