@@ -80,24 +80,56 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isNonEmptyString(value: unknown): value is string {
+    return typeof value === 'string' && value.trim().length > 0
+}
+
+function isNonNegSafeInt(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function isSafeFileName(value: unknown): value is string {
+    return isNonEmptyString(value) && !value.includes('/') && !value.includes('\\') && !value.includes('..')
+}
+
+function isHttpsUrl(value: unknown): value is string {
+    if (!isNonEmptyString(value)) return false
+    try {
+        const parsed = new URL(value)
+        return parsed.protocol === 'https:' && !parsed.username && !parsed.password
+    } catch {
+        return false
+    }
+}
+
 function isDumpSummary(value: unknown): value is IgdbDataDumpSummary {
     return (
         isRecord(value) &&
-        typeof value.endpoint === 'string' &&
-        typeof value.file_name === 'string' &&
-        typeof value.updated_at === 'number'
+        Object.hasOwn(value, 'endpoint') &&
+        Object.hasOwn(value, 'file_name') &&
+        Object.hasOwn(value, 'updated_at') &&
+        isNonEmptyString(value.endpoint) &&
+        isSafeFileName(value.file_name) &&
+        isNonNegSafeInt(value.updated_at)
     )
 }
 
 function isDumpDetail(value: unknown): value is IgdbDataDumpDetail {
+    if (
+        !isDumpSummary(value) ||
+        !Object.hasOwn(value, 's3_url') ||
+        !Object.hasOwn(value, 'schema_version') ||
+        !Object.hasOwn(value, 'schema')
+    ) {
+        return false
+    }
+    const schema: unknown = Reflect.get(value, 'schema')
     return (
-        isRecord(value) &&
-        typeof value.s3_url === 'string' &&
-        typeof value.endpoint === 'string' &&
-        typeof value.file_name === 'string' &&
-        typeof value.updated_at === 'number' &&
-        typeof value.schema_version === 'string' &&
-        isRecord(value.schema)
+        isHttpsUrl(Reflect.get(value, 's3_url')) &&
+        (Reflect.get(value, 'size_bytes') === undefined || isNonNegSafeInt(Reflect.get(value, 'size_bytes'))) &&
+        isNonEmptyString(Reflect.get(value, 'schema_version')) &&
+        isRecord(schema) &&
+        Object.values(schema).every((v) => typeof v === 'string')
     )
 }
 
@@ -113,8 +145,8 @@ export function createDumpsClient(transport: Transport): IgdbDumpsClient {
         },
 
         async get(endpoint, options) {
-            if (typeof endpoint !== 'string' || !endpoints.includes(endpoint)) {
-                throw new TypeError('Unknown IGDB endpoint.')
+            if (typeof endpoint !== 'string' || endpoint === 'search' || !endpoints.includes(endpoint)) {
+                throw new TypeError('Unknown or unsupported IGDB dump endpoint.')
             }
             const result = await transport.requestHttp('GET', `dumps/${endpoint}`, {}, options)
             if (!isDumpDetail(result)) {

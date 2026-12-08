@@ -45,4 +45,36 @@ describe('client.dumps (Data Partner API)', () => {
         // @ts-expect-error invalid endpoint name
         await expect(igdb.dumps.get('not_an_endpoint')).rejects.toThrow(TypeError)
     })
+
+    it('rejects search endpoint and validates dump payload fields strictly', async () => {
+        const igdbBadS3 = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            fetch: async () =>
+                new Response(
+                    JSON.stringify({
+                        s3_url: 'http://insecure.example.com/dump.csv',
+                        endpoint: 'games',
+                        file_name: 'games.csv',
+                        updated_at: 1_700_000_000,
+                        schema_version: '1',
+                        schema: { id: 'bigint' },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                ),
+        })
+        await expect(igdbBadS3.dumps.get('search')).rejects.toThrow(TypeError)
+        await expect(igdbBadS3.dumps.get('games')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+
+        const igdbBadFile = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            fetch: async () =>
+                new Response(JSON.stringify([{ endpoint: 'games', file_name: '../etc/passwd', updated_at: 1 }]), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                }),
+        })
+        await expect(igdbBadFile.dumps.list()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+    })
 })

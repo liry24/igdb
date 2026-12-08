@@ -29,4 +29,8 @@ describe('@liry24/igdb/tags', () => {
         expect(() => decodeTagNumber(-1)).toThrow(TypeError)
         expect(() => decodeTagNumber(5 << 28)).toThrow(TypeError)
     })
+
+    it('freezes TAG_TYPES', () => {
+        expect(Object.isFrozen(TAG_TYPES)).toBe(true)
+    })
 })

@@ -93,4 +93,21 @@ describe('igdbImageUrl()', () => {
         )
         expect(() => igdbImageUrl('co1wyy', 'cover_big', { baseURL: '' })).toThrow(TypeError)
     })
+
+    it('normalizes uppercase host, default port, and uppercase extensions and rejects trailing ?/# in baseURL', () => {
+        expect(igdbImageUrl('https://IMAGES.IGDB.COM:443/igdb/image/upload/t_thumb/co1wyy.JPG', 'cover_big')).toBe(
+            `${base}/t_cover_big/co1wyy.jpg`,
+        )
+        expect(
+            igdbImageUrl('https://CDN.EXAMPLE.COM:443/igdb/image/upload/t_thumb/co1wyy.WEBP', 'cover_big', {
+                baseURL: 'https://cdn.example.com/igdb/image/upload',
+            }),
+        ).toBe('https://cdn.example.com/igdb/image/upload/t_cover_big/co1wyy.jpg')
+        expect(() => igdbImageUrl('co1wyy', 'cover_big', { baseURL: 'https://cdn.example.com/igdb?' })).toThrow(
+            TypeError,
+        )
+        expect(() => igdbImageUrl('co1wyy', 'cover_big', { baseURL: 'https://cdn.example.com/igdb#' })).toThrow(
+            TypeError,
+        )
+    })
 })
