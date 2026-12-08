@@ -1,6 +1,16 @@
 # @liry24/igdb
 
-Type-safe, zero-dependency IGDB API client for Node.js and Web runtimes.
+Type-safe, zero-dependency IGDB API v4 client for Node.js, Bun, Deno, Cloudflare Workers, and browsers.
+
+| Entrypoint              | Purpose                                                                                   | Browser-safe                 |
+| ----------------------- | ----------------------------------------------------------------------------------------- | ---------------------------- |
+| `@liry24/igdb`          | Client, APICalypse query builder, `multiquery`, `webhooks`, `dumps`, `getIgdbAccessToken` | Server only (credentials)    |
+| `@liry24/igdb/images`   | IGDB image CDN URL builder (`igdbImageUrl`)                                               | Yes (zero imports)           |
+| `@liry24/igdb/tags`     | 32-bit Tag Number encoder/decoder (`encodeTagNumber`, `decodeTagNumber`)                  | Yes (zero imports)           |
+| `@liry24/igdb/webhooks` | Constant-time webhook receiver verification (`verifyWebhookRequest`)                      | Edge / Server (zero imports) |
+| `@liry24/igdb/emulator` | In-memory IGDB emulator with built-in fixtures (`createIgdbEmulator`)                     | Yes                          |
+| `@liry24/igdb/vitehub`  | ViteHub integration (`igdbEnv`, `useIgdb`, KV token cache, `.cache()`)                    | Server (ViteHub)             |
+| `@liry24/igdb/testing`  | Global emulator override for ViteHub tests (`setIgdbEmulator`)                            | Test                         |
 
 ## Install
 
@@ -8,9 +18,9 @@ Type-safe, zero-dependency IGDB API client for Node.js and Web runtimes.
 npm i @liry24/igdb
 ```
 
-## Usage
+## Quick Start
 
-Create a client on the server with Twitch credentials (tokens are acquired, cached, and refreshed on `401` automatically) or an existing access token:
+Create a client on the server with Twitch credentials (OAuth2 tokens are acquired, cached, and refreshed on `401` automatically) or an existing access token:
 
 ```ts
 import { createIgdbClient } from '@liry24/igdb'
@@ -20,25 +30,105 @@ const igdb = createIgdbClient({ clientId, clientSecret /* or accessToken */ })
 const games = await igdb.query('games').fields('id', 'name', 'slug', 'cover.image_id').search('Zelda').limit(10)
 ```
 
-Options follow `ofetch` conventions: `timeout` (default `10_000`), `baseURL` (for CORS proxies), `retry`, `retryDelay`, `retryStatusCodes`, plus IGDB-specific `rateLimit` (`true` enforces 4 req/s & 8 concurrent), `fetch`, and `tokenCache` (`createMemoryTokenCache()` or a custom store). On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests. To acquire a Twitch OAuth2 app access token outside the client (for example in a CLI or auth service that distributes tokens to workers), call `getIgdbAccessToken({ clientId, clientSecret })`. Never expose Twitch credentials in browser code.
+> Never expose Twitch `clientId`, `clientSecret`, or `accessToken` in browser code.
 
-### Emulator
+## Querying
 
-Use `@liry24/igdb/emulator` to run queries in memory with built-in fixtures and no Twitch credentials or network requests:
+Queries are immutable and reusable. Awaiting a query sends a fresh request; call `.build()` to inspect the serialized APICalypse string or `.execute(options)` to pass per-request overrides (`signal`, `timeout`, `retry`).
+
+### Fields, Filters, and Sorting
 
 ```ts
-import { createIgdbClient } from '@liry24/igdb'
-import { createIgdbEmulator } from '@liry24/igdb/emulator'
+import { and, arrayOverlaps, desc, eq, gte } from '@liry24/igdb'
 
-const igdb = createIgdbClient({ emulator: createIgdbEmulator() })
-const games = await igdb.query('games').fields('id', 'slug', 'name', 'cover.image_id').search('sf6').limit(10)
+const games = await igdb
+    .query('games')
+    .fields('name', 'rating', 'cover.image_id')
+    .where((g) => and(gte(g.rating, 80), arrayOverlaps(g.platforms, [6])))
+    .orderBy((g) => desc(g.rating))
+    .limit(20)
+    .offset(0)
+
+// Exclude fields from wildcard selection
+const slim = await igdb.query('games').fields('*').exclude('screenshots', 'keywords').limit(10)
+
+// Per-request AbortSignal and timeout
+const controller = new AbortController()
+const [game] = await igdb
+    .query('games')
+    .fields('name', 'slug')
+    .where((g) => eq(g.id, gameId))
+    .limit(1)
+    .execute({ signal: controller.signal, timeout: 5_000 })
 ```
 
-Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customize fixtures or inject `IgdbError` failures, or use `await import('@liry24/igdb/emulator')` to load it on demand.
+Available expression helpers:
 
-### Image URLs
+- **Comparison**: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, `isNull`, `isNotNull`
+- **String matching**: `ieq`, `startsWith`, `endsWith`, `contains` (support `{ caseSensitive: false }`)
+- **Lists & arrays**: `inArray`, `notInArray`, `arrayContains`, `arrayOverlaps`, `arrayEquals`, `arrayNotContains`, `arrayNotOverlaps`
+- **Logical & sorting**: `and`, `or`, `asc`, `desc`
 
-`@liry24/igdb/images` builds IGDB image CDN URLs with zero imports, making it safe for browser code:
+### Count, Multi-Query, and Pagination
+
+```ts
+// Count matching records via POST /v4/{endpoint}/count
+const total = await igdb
+    .query('games')
+    .where((g) => gte(g.rating, 80))
+    .count()
+
+// Batch up to 10 sub-queries (including count) in one POST /v4/multiquery request
+const batch = await igdb.multiquery((q) => ({
+    total: q('games')
+        .where((g) => gte(g.rating, 80))
+        .count(),
+    items: q('games')
+        .fields('id', 'name', 'rating')
+        .where((g) => gte(g.rating, 80))
+        .limit(20),
+}))
+
+// Paginate past IGDB's 500-row limit
+for await (const page of igdb.query('games').fields('id', 'name').paginate({ pageSize: 500, maxPages: 5 })) {
+    console.log(page.length)
+}
+```
+
+## Client Configuration & Auth
+
+`createIgdbClient()` options follow `ofetch` conventions:
+
+| Option             | Default                                    | Description                                                                                      |
+| ------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `timeout`          | `10_000`                                   | Total request timeout in ms (including auth and retries).                                        |
+| `baseURL`          | `https://api.igdb.com/v4`                  | Custom IGDB v4 base URL (for example a proxy).                                                   |
+| `retry`            | `false`                                    | Retry attempts for transient HTTP errors (`number \| false`).                                    |
+| `retryDelay`       | `0`                                        | Delay in ms or `(context) => number` callback.                                                   |
+| `retryStatusCodes` | `[408, 409, 425, 429, 500, 502, 503, 504]` | HTTP status codes eligible for retry.                                                            |
+| `rateLimit`        | `false`                                    | `true` enforces IGDB's 4 req/s & 8 concurrent limits, or pass `{ maxPerSecond, maxConcurrent }`. |
+| `tokenCache`       | built-in                                   | Custom `IgdbTokenCache` or `createMemoryTokenCache()` (`clientSecret` mode).                     |
+| `fetch`            | `globalThis.fetch`                         | Custom `fetch` implementation.                                                                   |
+
+On Cloudflare Workers, tokens are shared within the isolate automatically without sharing in-flight I/O across requests.
+
+To acquire a Twitch OAuth2 app access token outside the client (for example in a CLI or shared auth service):
+
+```ts
+import { getIgdbAccessToken } from '@liry24/igdb'
+
+const { accessToken, expiresAt } = await getIgdbAccessToken({ clientId, clientSecret })
+```
+
+### Error Handling
+
+Transport, auth, timeout, and response validation failures throw `IgdbError` with `code` (`'HTTP_ERROR' | 'NETWORK_ERROR' | 'INVALID_RESPONSE' | 'TIMEOUT' | 'ABORTED'`), `phase` (`'auth' | 'request'`), `status`, and `retryAfter`. See the [IGDB API documentation](https://api-docs.igdb.com/) for endpoints and fields.
+
+## Additional IGDB APIs & Helpers
+
+### Image URLs (`@liry24/igdb/images`)
+
+Zero-import, browser-safe CDN URL builder supporting all IGDB size presets (including `_2x` variants and `'original'`) and `'jpg' | 'png' | 'webp'` formats:
 
 ```ts
 import { igdbImageUrl } from '@liry24/igdb/images'
@@ -51,11 +141,60 @@ igdbImageUrl(game.cover?.image_id, 'cover_big_2x', {
 igdbImageUrl('//images.igdb.com/igdb/image/upload/t_thumb/co1wyy.jpg', 'screenshot_med') // replaces the size
 ```
 
-Pass an `image_id` or existing IGDB image URL (returns `undefined` for missing or invalid inputs). Supports all IGDB size presets (including `_2x` variants and `'original'`) and `'jpg' | 'png' | 'webp'` formats; invalid sizes or formats throw `TypeError`.
+Returns `undefined` for `null`, `undefined`, or unrecognized inputs; invalid sizes, formats, or `baseURL` values throw `TypeError`.
 
-### ViteHub
+### Tag Numbers (`@liry24/igdb/tags`)
 
-`@liry24/igdb/vitehub` integrates with `vite-hub` (`>=0.7.0`) for server env secrets (`SecretEnv`), `vite-hub/kv` token caching, emulator fallback, and `[error, data]` `Result` tuples:
+Zero-import, browser-safe helpers for encoding/decoding 32-bit IGDB Tag Numbers used in `games.tags`:
+
+```ts
+import { decodeTagNumber, encodeTagNumber } from '@liry24/igdb/tags'
+
+const shooterTag = encodeTagNumber('genre', 5) // 268435461
+decodeTagNumber(shooterTag) // { type: 'genre', typeId: 1, id: 5 }
+```
+
+### Webhooks (`client.webhooks` & `@liry24/igdb/webhooks`)
+
+Manage webhooks via `igdb.webhooks.register()`, `list()`, `get()`, `delete()`, and `test()`, and verify incoming deliveries with the zero-import `@liry24/igdb/webhooks` subpath:
+
+```ts
+import { verifyWebhookRequest } from '@liry24/igdb/webhooks'
+
+const result = await verifyWebhookRequest(request, { secret: process.env.IGDB_WEBHOOK_SECRET! })
+if (!result.ok) return new Response('Unauthorized', { status: 401 })
+
+console.log(result.event.endpoint, result.event.operation, result.event.payload)
+```
+
+### Data Dumps (`client.dumps`)
+
+Access daily CSV Data Dumps (exclusively available to IGDB Data Partners):
+
+```ts
+const dumps = await igdb.dumps.list()
+const gamesDump = await igdb.dumps.get('games')
+```
+
+## Emulator & Testing
+
+### In-Memory Emulator (`@liry24/igdb/emulator`)
+
+Run queries in memory with built-in fixtures and no Twitch credentials or network requests:
+
+```ts
+import { createIgdbClient } from '@liry24/igdb'
+import { createIgdbEmulator } from '@liry24/igdb/emulator'
+
+const igdb = createIgdbClient({ emulator: createIgdbEmulator() })
+const games = await igdb.query('games').fields('id', 'slug', 'name', 'cover.image_id').search('sf6').limit(10)
+```
+
+Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customize fixtures or inject `IgdbError` failures, or use `await import('@liry24/igdb/emulator')` to load it on demand.
+
+### ViteHub (`@liry24/igdb/vitehub`)
+
+Integrates with `vite-hub` (`>=0.7.0`) for `SecretEnv`, `vite-hub/kv` token caching, emulator fallback, `.cache()`, and `[error, data]` `Result` tuples:
 
 ```ts
 // vite.config.ts or nuxt.config.ts
@@ -80,36 +219,16 @@ export default defineEventHandler(async (event) => {
         .fields('id', 'slug', 'name', 'cover.image_id')
         .search(q)
         .limit(10)
+        .cache({ maxAge: 3600, staleIfError: 86_400, tags: ['igdb:games'] })
 
     if (error) return toResponse(error)
     return games
 })
 ```
 
-When credentials are missing, `useIgdb()` returns `IGDB_CONFIG_MISSING`; other Server Env errors (such as `ENV_REQUIRED_MISSING`) are thrown as-is. Pass `emulator: 'fallback'` from your app's own flag to fall back to the emulator, or opt into `IGDB_USE_EMULATOR` via `igdbEnv({ emulator: true })`:
-
-```ts
-const igdb = useIgdb({ emulator: import.meta.dev ? 'fallback' : undefined })
-```
-
-Use `igdb.mode()` inside a request to inspect the resolved source (`'live'`, `'emulator'`, or `'unconfigured'`), or `createKvTokenCache()` directly with `createIgdbClient()`.
-
-Chain `.cache()` to cache live results with `vite-hub/cache` (requires a Nitro server):
-
-```ts
-const [error, games] = await useIgdb()
-    .query('games')
-    .fields('id', 'slug', 'name')
-    .search(q)
-    .limit(10)
-    .cache({ maxAge: 3600, staleIfError: 86_400, tags: ['igdb:games'] })
-```
-
-Caching shares in-flight requests, serves stored rows on upstream errors within `staleIfError`, supports `tags` (array or `({ endpoint, query }) => ...`) for `invalidateTag()`, and can be cleared on derived queries with `.cache(false)`. Emulator and unconfigured calls bypass the cache.
-
-#### Testing
-
-`@liry24/igdb/testing` installs an emulator used by all `useIgdb()` calls (bypassing `.cache()`) until reset—no `vi.mock()` needed:
+- **Fallback & mode**: missing credentials return `IGDB_CONFIG_MISSING` (other Server Env errors such as `ENV_REQUIRED_MISSING` are thrown as-is). Pass `emulator: import.meta.dev ? 'fallback' : undefined` or opt into `IGDB_USE_EMULATOR` via `igdbEnv({ emulator: true })`. Inspect the active source with `igdb.mode()` (`'live' | 'emulator' | 'unconfigured'`), or pass `createKvTokenCache()` directly to `createIgdbClient()`.
+- **Caching**: `.cache()` requires a Nitro server, shares in-flight requests, serves stored rows on upstream errors within `staleIfError`, supports `tags` (array or `({ endpoint, mode, query }) => ...`), and can be cleared with `.cache(false)`. Emulator and unconfigured calls bypass the cache.
+- **Testing (`@liry24/igdb/testing`)**: install an emulator for all `useIgdb()` calls (bypassing `.cache()`) without `vi.mock()`:
 
 ```ts
 import { resetIgdbEmulator, setIgdbEmulator } from '@liry24/igdb/testing'
@@ -118,67 +237,6 @@ import { afterEach, beforeEach } from 'vitest'
 beforeEach(() => setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 1, slug: 'my-game', name: 'My Game' }] } }))
 afterEach(() => resetIgdbEmulator())
 ```
-
-## Filters, sorting, and execution
-
-Queries are immutable and reusable. Awaiting a query executes a fresh request; call `.build()` to inspect the APICalypse string or `.execute()` to pass per-request options:
-
-```ts
-import { and, arrayOverlaps, desc, eq, gte } from '@liry24/igdb'
-
-const games = await igdb
-    .query('games')
-    .fields('name', 'rating', 'cover.image_id')
-    .where((g) => and(gte(g.rating, 80), arrayOverlaps(g.platforms, [6])))
-    .orderBy((g) => desc(g.rating))
-    .limit(20)
-    .offset(0)
-
-const controller = new AbortController()
-const [game] = await igdb
-    .query('games')
-    .fields('name', 'slug')
-    .where((g) => eq(g.id, gameId))
-    .limit(1)
-    .execute({ signal: controller.signal, timeout: 5_000 })
-```
-
-Helpers: `eq`, `ne`, `ieq`, `gt`, `gte`, `lt`, `lte`, `startsWith`, `endsWith`, `contains`, `and`, `or`, `inArray`, `notInArray`, `isNull`, `isNotNull`, `arrayContains`, `arrayOverlaps`, `arrayEquals`, `arrayNotContains`, `arrayNotOverlaps`, `asc`, and `desc`.
-
-### Exclude, Count, Multi-Query, and Pagination
-
-```ts
-// Exclude fields from wildcard selection
-const slim = await igdb.query('games').fields('*').exclude('screenshots', 'keywords').limit(10)
-
-// Count matching records via POST /v4/{endpoint}/count
-const total = await igdb
-    .query('games')
-    .where((g) => gte(g.rating, 80))
-    .count()
-
-// Batch up to 10 sub-queries (including count) in one POST /v4/multiquery request
-const batch = await igdb.multiquery((q) => ({
-    total: q('games')
-        .where((g) => gte(g.rating, 80))
-        .count(),
-    items: q('games')
-        .fields('id', 'name', 'rating')
-        .where((g) => gte(g.rating, 80))
-        .limit(20),
-}))
-
-// Paginate past IGDB's 500-row limit
-for await (const page of igdb.query('games').fields('id', 'name').paginate({ pageSize: 500, maxPages: 5 })) {
-    console.log(page.length)
-}
-```
-
-### Tag Numbers, Webhooks, and Data Dumps
-
-- **`@liry24/igdb/tags`** (browser-safe, zero imports): `encodeTagNumber('genre', 5)` / `decodeTagNumber(268435461)` for `games.tags` filtering.
-- **Webhooks**: Manage webhooks with `igdb.webhooks.register()`, `list()`, `get()`, `delete()`, `test()`, and verify incoming deliveries with `verifyWebhookRequest()` from `@liry24/igdb/webhooks`.
-- **Data Dumps** (IGDB Data Partner exclusive): `igdb.dumps.list()` and `igdb.dumps.get('games')`. Failures throw `IgdbError` with `code`, `phase`, `status`, and `retryAfter`. See the [IGDB API documentation](https://api-docs.igdb.com/) for endpoints and fields.
 
 ## Development
 
