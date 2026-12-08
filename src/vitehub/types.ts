@@ -3,7 +3,7 @@ import type {
     Endpoint,
     IgdbEmulator,
     IgdbErrorPhase,
-    IgdbRateLimitOptions,
+    IgdbRateLimiter,
     IgdbRetryContext,
     IgdbTokenCache,
 } from '../index.js'
@@ -257,7 +257,7 @@ export interface KvTokenCacheOptions {
     readonly onError?: ((error: unknown, operation: 'get' | 'set' | 'delete') => void) | undefined
 }
 
-/** Options accepted by `useIgdb()`. */
+/** Options accepted by `useIgdbQuery()`, `useIgdbMultiquery()`, and `useIgdbMode()`. */
 export interface ViteHubIgdbOptions {
     /** Explicit Twitch/IGDB Client ID (overrides server env). */
     readonly clientId?: string | undefined
@@ -300,8 +300,8 @@ export interface ViteHubIgdbOptions {
     readonly retryDelay?: number | ((context: IgdbRetryContext) => number) | undefined
     /** HTTP status codes eligible for retry. */
     readonly retryStatusCodes?: readonly number[] | undefined
-    /** Opt-in client-side rate limiter (`true` uses IGDB's 4 req/s & 8 concurrent limits). */
-    readonly rateLimit?: boolean | IgdbRateLimitOptions | undefined
+    /** Opt-in client-side rate limiter created via `createRateLimiter()`. */
+    readonly rateLimit?: IgdbRateLimiter | false | undefined
     /** Custom `fetch` implementation. */
     readonly fetch?: typeof globalThis.fetch | undefined
 }

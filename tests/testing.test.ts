@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createIgdbEmulator } from '../src/emulator.js'
 import { IgdbError } from '../src/index.js'
 import { resetIgdbEmulator, setIgdbEmulator } from '../src/testing.js'
-import { igdbErrors, useIgdb } from '../src/vitehub.js'
+import { igdbErrors, useIgdbMode, useIgdbQuery } from '../src/vitehub.js'
 
 const { defineCachedFunction } = vi.hoisted(() => ({
     defineCachedFunction: vi.fn<(...args: unknown[]) => never>(() => {
@@ -21,34 +21,42 @@ describe('setIgdbEmulator()', () => {
     it('routes useIgdb() clients to the installed emulator ahead of live credentials', async () => {
         const fetchMock = vi.fn<typeof globalThis.fetch>(async () => Response.json([{ id: 99 }]))
         // Created before the emulator is installed, as module-scope app code would be.
-        const igdb = useIgdb({ clientId: 'cid', accessToken: 'tok', emulator: false, env: {}, fetch: fetchMock })
-        expect(igdb.mode()).toBe('live')
+        const opts = { clientId: 'cid', accessToken: 'tok', emulator: false, env: {}, fetch: fetchMock } as const
+        expect(useIgdbMode(opts)).toBe('live')
 
         setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 1, name: 'Injected' }] } })
-        expect(igdb.mode()).toBe('emulator')
-        expect(await igdb.query('games').fields('name').limit(1)).toEqual([undefined, [{ id: 1, name: 'Injected' }]])
+        expect(useIgdbMode(opts)).toBe('emulator')
+        expect(await useIgdbQuery('games', opts).fields('name').limit(1)).toEqual([
+            undefined,
+            [{ id: 1, name: 'Injected' }],
+        ])
         expect(fetchMock).not.toHaveBeenCalled()
 
         resetIgdbEmulator()
-        expect(igdb.mode()).toBe('live')
-        expect(await igdb.query('games').limit(1)).toEqual([undefined, [{ id: 99 }]])
+        expect(useIgdbMode(opts)).toBe('live')
+        expect(await useIgdbQuery('games', opts).limit(1)).toEqual([undefined, [{ id: 99 }]])
         expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
     it('accepts an emulator instance, returns it, and lets a later call replace it', async () => {
         const first = createIgdbEmulator({ mode: 'replace', data: { games: [{ id: 2, name: 'First' }] } })
         expect(setIgdbEmulator(first)).toBe(first)
-        const igdb = useIgdb({ env: {} })
-        expect(await igdb.query('games').fields('name').limit(1)).toEqual([undefined, [{ id: 2, name: 'First' }]])
+        const envOpts = { env: {} } as const
+        expect(await useIgdbQuery('games', envOpts).fields('name').limit(1)).toEqual([
+            undefined,
+            [{ id: 2, name: 'First' }],
+        ])
 
         setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 3, name: 'Second' }] } })
-        expect(await igdb.query('games').fields('name').limit(1)).toEqual([undefined, [{ id: 3, name: 'Second' }]])
+        expect(await useIgdbQuery('games', envOpts).fields('name').limit(1)).toEqual([
+            undefined,
+            [{ id: 3, name: 'Second' }],
+        ])
     })
 
     it('defaults to built-in fixtures and bypasses query.cache()', async () => {
         setIgdbEmulator()
-        const [error, rows] = await useIgdb({ clientId: 'cid', accessToken: 'tok', env: {} })
-            .query('games')
+        const [error, rows] = await useIgdbQuery('games', { clientId: 'cid', accessToken: 'tok', env: {} })
             .fields('slug')
             .search('sf6')
             .limit(1)
@@ -64,7 +72,7 @@ describe('setIgdbEmulator()', () => {
                 throw new IgdbError('HTTP_ERROR', 'request', { status: 429, retryAfter: 5 })
             },
         })
-        const [error, rows] = await useIgdb({ env: {} }).query('games').limit(1)
+        const [error, rows] = await useIgdbQuery('games', { env: {} }).limit(1)
         expect(rows).toBeUndefined()
         expect(igdbErrors.IGDB_RATE_LIMITED.is(error)).toBe(true)
         expect(error?.data).toEqual({ status: 429, retryAfter: 5 })

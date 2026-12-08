@@ -1,7 +1,5 @@
-import { invalidResponse, typeError } from './errors.js'
-import { isKnownEndpoint } from './query-state.js'
-import type { Endpoint } from './schema.js'
-import type { RequestOptions, Transport } from './transport.js'
+import type { Endpoint, IgdbClient, RequestOptions } from './index.js'
+import type { Transport } from './transport.js'
 
 /** Summary entry returned by `GET /v4/dumps` (IGDB Data Partner exclusive). */
 export interface IgdbDataDumpSummary {
@@ -26,7 +24,7 @@ export interface IgdbDataDumpDetail extends IgdbDataDumpSummary {
 }
 
 /**
- * Client for IGDB Data Dumps API (`client.dumps`).
+ * Client for IGDB Data Dumps API (`createIgdbDumps(client)`).
  *
  * Note: Data Dumps are exclusively available to IGDB Data Partners; standard
  * accounts receive HTTP 403 (`IgdbError` with `code: 'HTTP_ERROR', status: 403`).
@@ -40,10 +38,6 @@ export interface IgdbDumpsClient {
      * @param options - Optional per-request `signal`, `timeout`, or retry overrides.
      * @returns Array of available dump summaries.
      * @throws {IgdbError} When authentication, transport, HTTP status (including 403 for non-partners), or response validation fails.
-     * @example
-     * ```ts
-     * const dumps = await igdb.dumps.list()
-     * ```
      * @see https://api-docs.igdb.com/#data-dumps
      */
     list(options?: RequestOptions): Promise<IgdbDataDumpSummary[]>
@@ -56,13 +50,27 @@ export interface IgdbDumpsClient {
      * @returns Dump metadata including temporary `s3_url` and CSV `schema`.
      * @throws {TypeError} When `endpoint` is unknown or unsupported (`'search'`).
      * @throws {IgdbError} When authentication, transport, HTTP status, or response validation fails.
-     * @example
-     * ```ts
-     * const gamesDump = await igdb.dumps.get('games')
-     * ```
      * @see https://api-docs.igdb.com/#data-dumps
      */
     get(endpoint: Endpoint, options?: RequestOptions): Promise<IgdbDataDumpDetail>
+}
+
+interface ClientInternals {
+    readonly transport: Transport
+    readonly isKnownEndpoint: (endpoint: unknown) => endpoint is Endpoint
+    readonly invalidResponse: () => never
+}
+
+const CLIENT_INTERNALS: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/client-internals')
+
+function resolveClientInternals(client: IgdbClient): ClientInternals {
+    const internals: unknown =
+        typeof client === 'object' && client !== null ? Reflect.get(client, CLIENT_INTERNALS) : undefined
+    if (typeof internals !== 'object' || internals === null) {
+        throw new TypeError('Expected an IgdbClient created by createIgdbClient().')
+    }
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Attached only by createIgdbClient().
+    return internals as ClientInternals
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -122,24 +130,42 @@ function isDumpDetail(value: unknown): value is IgdbDataDumpDetail {
     )
 }
 
-/** @internal Create the `client.dumps` interface backed by a `Transport`. */
-export function createDumpsClient(transport: Transport): IgdbDumpsClient {
+/**
+ * Create a client for the IGDB Data Dumps API backed by an existing `IgdbClient`.
+ *
+ * @param client - An `IgdbClient` created by `createIgdbClient()`.
+ * @returns An `IgdbDumpsClient` exposing `list()` and `get()`.
+ * @throws {TypeError} When `client` was not created by `createIgdbClient()`.
+ * @example
+ * ```ts
+ * import { createIgdbClient } from '@liry24/igdb'
+ * import { createIgdbDumps } from '@liry24/igdb/dumps'
+ *
+ * const igdb = createIgdbClient({ clientId, clientSecret })
+ * const dumps = createIgdbDumps(igdb)
+ * const gamesDump = await dumps.get('games')
+ * ```
+ * @see https://api-docs.igdb.com/#data-dumps
+ */
+export function createIgdbDumps(client: IgdbClient): IgdbDumpsClient {
+    const { transport, isKnownEndpoint, invalidResponse } = resolveClientInternals(client)
+
     return {
         async list(options) {
             const result = await transport.requestHttp('GET', 'dumps', {}, options)
             if (!Array.isArray(result) || !result.every(isDumpSummary)) {
-                invalidResponse()
+                return invalidResponse()
             }
             return result
         },
 
         async get(endpoint, options) {
             if (endpoint === 'search' || !isKnownEndpoint(endpoint)) {
-                typeError('Unknown or unsupported IGDB dump endpoint.')
+                throw new TypeError('Unknown or unsupported IGDB dump endpoint.')
             }
             const result = await transport.requestHttp('GET', `dumps/${endpoint}`, {}, options)
             if (!isDumpDetail(result)) {
-                invalidResponse()
+                return invalidResponse()
             }
             return result
         },

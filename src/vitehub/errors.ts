@@ -50,7 +50,7 @@ function createIgdbErrors(): IgdbErrorCatalog {
                     params.envKey
                         ? `IGDB credentials are missing from server env group "${params.envKey}".`
                         : 'IGDB credentials are missing.',
-                fix: 'Register igdbEnv() in vitehub({ env: { server: { igdb: igdbEnv() } } }) and set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET (or provide clientId/clientSecret to useIgdb()).',
+                fix: 'Register igdbEnv() in vitehub({ env: { server: { igdb: igdbEnv() } } }) and set TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET (or provide clientId/clientSecret to useIgdbQuery()).',
                 data: (params: { readonly envKey?: string }): IgdbErrorDataMap['IGDB_CONFIG_MISSING'] =>
                     params.envKey === undefined ? {} : { envKey: params.envKey },
             },

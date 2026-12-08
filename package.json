@@ -58,6 +58,10 @@
         "./vitehub": {
             "types": "./dist/vitehub.d.ts",
             "default": "./dist/vitehub.js"
+        },
+        "./dumps": {
+            "types": "./dist/dumps.d.ts",
+            "default": "./dist/dumps.js"
         }
     },
     "publishConfig": {

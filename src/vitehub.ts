@@ -1,8 +1,9 @@
 export {
-    useIgdb,
+    useIgdbMode,
+    useIgdbMultiquery,
+    useIgdbQuery,
     ViteHubIgdbMultiQuery,
     ViteHubIgdbQuery,
-    type ViteHubIgdbClient,
     type ViteHubMultiqueryBuilder,
 } from './vitehub/client.js'
 export { igdbEnv } from './vitehub/env.js'

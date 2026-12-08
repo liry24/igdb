@@ -111,6 +111,8 @@ async function verify(): Promise<void> {
         'package/LICENSE',
         'package/README.md',
         'package/THIRD_PARTY_NOTICES.md',
+        'package/dist/dumps.d.ts',
+        'package/dist/dumps.js',
         'package/dist/emulator.d.ts',
         'package/dist/emulator.js',
         'package/dist/images.d.ts',
@@ -158,6 +160,7 @@ async function verify(): Promise<void> {
     assert.equal(manifest.publishConfig.access, 'public')
     assert.deepEqual(manifest.exports, {
         '.': { types: './dist/index.d.ts', default: './dist/index.js' },
+        './dumps': { types: './dist/dumps.d.ts', default: './dist/dumps.js' },
         './emulator': { types: './dist/emulator.d.ts', default: './dist/emulator.js' },
         './images': { types: './dist/images.d.ts', default: './dist/images.js' },
         './tags': { types: './dist/tags.d.ts', default: './dist/tags.js' },
@@ -195,6 +198,8 @@ async function verify(): Promise<void> {
     const imagesDeclarations = entries.get('package/dist/images.d.ts')!
     const tagsRuntime = entries.get('package/dist/tags.js')!
     const tagsDeclarations = entries.get('package/dist/tags.d.ts')!
+    const dumpsRuntime = entries.get('package/dist/dumps.js')!
+    const dumpsDeclarations = entries.get('package/dist/dumps.d.ts')!
     const webhooksRuntime = entries.get('package/dist/webhooks.js')!
     const webhooksDeclarations = entries.get('package/dist/webhooks.d.ts')!
     const testingRuntime = entries.get('package/dist/testing.js')!
@@ -204,6 +209,7 @@ async function verify(): Promise<void> {
     assert(vitehubRuntime.length > 0 && vitehubDeclarations.length > 0, 'ViteHub build output must not be empty')
     assert(imagesRuntime.length > 0 && imagesDeclarations.length > 0, 'Images build output must not be empty')
     assert(tagsRuntime.length > 0 && tagsDeclarations.length > 0, 'Tags build output must not be empty')
+    assert(dumpsRuntime.length > 0 && dumpsDeclarations.length > 0, 'Dumps build output must not be empty')
     assert(webhooksRuntime.length > 0 && webhooksDeclarations.length > 0, 'Webhooks build output must not be empty')
     assert(testingRuntime.length > 0 && testingDeclarations.length > 0, 'Testing build output must not be empty')
 
@@ -585,9 +591,9 @@ async function verify(): Promise<void> {
         vitehubQueryCalls += 1
         return Response.json([{ id: 9, name: 'ViteHub Game' }])
     }
-    const hubClient = vitehubApi.useIgdb({ fetch: vitehubFetch })
-    assert.equal(hubClient.mode(), 'live')
-    const [hubErr1, hubRows1] = await hubClient.query('games').fields('name').limit(1)
+    const hubOpts = { fetch: vitehubFetch }
+    assert.equal(vitehubApi.useIgdbMode(hubOpts), 'live')
+    const [hubErr1, hubRows1] = await vitehubApi.useIgdbQuery('games', hubOpts).fields('name').limit(1)
     assert.equal(hubErr1, undefined)
     assert.equal(hubRows1?.[0]?.name, 'ViteHub Game')
     assert.equal(vitehubAuthCalls, 1)
@@ -595,19 +601,21 @@ async function verify(): Promise<void> {
     assert((kvSetCalls[0]?.ttl ?? 0) >= 60, 'KV token cache must enforce at least 60s TTL')
     assert.match(kvSetCalls[0]?.key ?? '', /^igdb:token:v1:[0-9a-f]{64}$/u, 'KV token keys must be namespaced')
     const kvGetsBeforeL1 = kvGetCalls
-    const [hubErr2, hubRows2] = await hubClient.query('games').fields('name').limit(1)
+    const [hubErr2, hubRows2] = await vitehubApi.useIgdbQuery('games', hubOpts).fields('name').limit(1)
     assert.equal(hubErr2, undefined)
     assert.equal(hubRows2?.[0]?.id, 9)
     assert.equal(kvGetCalls, kvGetsBeforeL1, 'L1 cache should serve repeated requests without KV round-trips')
 
-    const l2OnlyClient = vitehubApi.useIgdb({ fetch: vitehubFetch, kv: { memory: false } })
-    const [hubErr3] = await l2OnlyClient.query('games').fields('name').limit(1)
+    const [hubErr3] = await vitehubApi
+        .useIgdbQuery('games', { fetch: vitehubFetch, kv: { memory: false } })
+        .fields('name')
+        .limit(1)
     assert.equal(hubErr3, undefined)
     assert.equal(vitehubAuthCalls, 1, 'L2 KV cache should satisfy fresh isolates without re-authenticating')
     assert.equal(kvGetCalls, kvGetsBeforeL1 + 1)
 
     const queryCallsBeforeCache = vitehubQueryCalls
-    const cachedHubQuery = hubClient.query('games').fields('name').limit(1).cache({ maxAge: 60 })
+    const cachedHubQuery = vitehubApi.useIgdbQuery('games', hubOpts).fields('name').limit(1).cache({ maxAge: 60 })
     const [cacheErr1, cacheRows1] = await cachedHubQuery
     const [cacheErr2, cacheRows2] = await cachedHubQuery
     assert.equal(cacheErr1, undefined)
@@ -620,39 +628,37 @@ async function verify(): Promise<void> {
     // An emulator installed through dist/testing.js reaches useIgdb() in dist/vitehub.js ahead of live credentials.
     const queryCallsBeforeTesting = vitehubQueryCalls
     testingApi.setIgdbEmulator({ mode: 'replace', data: { games: [{ id: 4242, name: 'Injected' }] } })
-    assert.equal(hubClient.mode(), 'emulator')
-    const [injectedErr, injectedRows] = await hubClient.query('games').fields('name').limit(1)
+    assert.equal(vitehubApi.useIgdbMode(hubOpts), 'emulator')
+    const [injectedErr, injectedRows] = await vitehubApi.useIgdbQuery('games', hubOpts).fields('name').limit(1)
     assert.equal(injectedErr, undefined)
     assert.equal(injectedRows?.length, 1)
     assert.equal(injectedRows[0]?.id, 4242)
     assert.equal(injectedRows[0]?.name, 'Injected')
     assert.equal(vitehubQueryCalls, queryCallsBeforeTesting, 'An installed testing emulator must not fetch')
     testingApi.resetIgdbEmulator()
-    assert.equal(hubClient.mode(), 'live')
+    assert.equal(vitehubApi.useIgdbMode(hubOpts), 'live')
 
     assert.equal(declaredEnv.emulator, undefined, 'igdbEnv() must not declare IGDB_USE_EMULATOR by default')
     assert.equal(vitehubApi.igdbEnv({ emulator: true }).emulator?.kind, 'env-variable')
 
     currentServerEnv = {}
-    assert.equal(vitehubApi.useIgdb({ emulator: 'fallback' }).mode(), 'emulator')
-    assert.equal(vitehubApi.useIgdb().mode(), 'unconfigured')
+    assert.equal(vitehubApi.useIgdbMode({ emulator: 'fallback' }), 'emulator')
+    assert.equal(vitehubApi.useIgdbMode(), 'unconfigured')
     const [fallbackErr, fallbackRows] = await vitehubApi
-        .useIgdb({ emulator: 'fallback' })
-        .query('games')
+        .useIgdbQuery('games', { emulator: 'fallback' })
         .fields('slug')
         .search('sf6')
         .limit(1)
     assert.equal(fallbackErr, undefined)
     assert.equal(fallbackRows?.[0]?.slug, 'street-fighter-6')
     const [fallbackCacheErr] = await vitehubApi
-        .useIgdb({ emulator: 'fallback' })
-        .query('games')
+        .useIgdbQuery('games', { emulator: 'fallback' })
         .limit(1)
         .cache({ maxAge: 60 })
     assert.equal(fallbackCacheErr, undefined)
     assert.equal(cacheKeys.length, 2, 'Emulator executions must bypass query.cache()')
 
-    const [prodErr, prodRows] = await vitehubApi.useIgdb().query('games').fields('slug').search('sf6').limit(1)
+    const [prodErr, prodRows] = await vitehubApi.useIgdbQuery('games').fields('slug').search('sf6').limit(1)
     assert.equal(prodRows, undefined)
     assert(vitehubApi.igdbErrors.IGDB_CONFIG_MISSING.is(prodErr))
     assert.equal(prodErr.status, 503)
@@ -683,6 +689,8 @@ async function verify(): Promise<void> {
             imagesBytes: imagesRuntime.length,
             imagesGzipBytes: gzipSync(imagesRuntime).length,
             tagsBytes: tagsRuntime.length,
+            dumpsBytes: dumpsRuntime.length,
+            dumpsDeclarationBytes: dumpsDeclarations.length,
             webhooksBytes: webhooksRuntime.length,
             webhooksDeclarationBytes: webhooksDeclarations.length,
             testingBytes: testingRuntime.length,

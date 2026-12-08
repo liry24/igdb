@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { createIgdbDumps } from '../src/dumps.js'
 import { createIgdbClient } from '../src/index.js'
 
 describe('client.dumps (Data Partner API)', () => {
@@ -34,16 +35,16 @@ describe('client.dumps (Data Partner API)', () => {
             },
         })
 
-        const list = await igdb.dumps.list()
+        const list = await createIgdbDumps(igdb).list()
         expect(list).toEqual([{ endpoint: 'games', file_name: '1700000000_games.csv', updated_at: 1_700_000_000 }])
 
-        const detail = await igdb.dumps.get('games')
+        const detail = await createIgdbDumps(igdb).get('games')
         expect(detail.s3_url).toBe('https://s3.amazonaws.com/igdb-dumps/games.csv?sig=abc')
         expect(detail.schema_version).toBe('2026-10-01')
         expect(urls).toEqual(['https://api.igdb.com/v4/dumps', 'https://api.igdb.com/v4/dumps/games'])
 
         // @ts-expect-error invalid endpoint name
-        await expect(igdb.dumps.get('not_an_endpoint')).rejects.toThrow(TypeError)
+        await expect(createIgdbDumps(igdb).get('not_an_endpoint')).rejects.toThrow(TypeError)
     })
 
     it('rejects search endpoint and validates dump payload fields strictly', async () => {
@@ -63,8 +64,8 @@ describe('client.dumps (Data Partner API)', () => {
                     { status: 200, headers: { 'content-type': 'application/json' } },
                 ),
         })
-        await expect(igdbBadS3.dumps.get('search')).rejects.toThrow(TypeError)
-        await expect(igdbBadS3.dumps.get('games')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+        await expect(createIgdbDumps(igdbBadS3).get('search')).rejects.toThrow(TypeError)
+        await expect(createIgdbDumps(igdbBadS3).get('games')).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
 
         const igdbBadFile = createIgdbClient({
             clientId: 'id',
@@ -75,6 +76,6 @@ describe('client.dumps (Data Partner API)', () => {
                     headers: { 'content-type': 'application/json' },
                 }),
         })
-        await expect(igdbBadFile.dumps.list()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
+        await expect(createIgdbDumps(igdbBadFile).list()).rejects.toMatchObject({ code: 'INVALID_RESPONSE' })
     })
 })

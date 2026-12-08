@@ -9,13 +9,15 @@ import {
     contains,
     createIgdbClient,
     createMemoryTokenCache,
+    createRateLimiter,
     desc,
     eq,
     getIgdbAccessToken,
     gte,
     startsWith,
 } from '@liry24/igdb'
-import type { Endpoint, Game, IgdbEmulator, IgdbToken, IgdbTokenCache } from '@liry24/igdb'
+import type { Endpoint, Game, IgdbEmulator, IgdbRateLimiter, IgdbToken, IgdbTokenCache } from '@liry24/igdb'
+import { createIgdbDumps } from '@liry24/igdb/dumps'
 import { createIgdbEmulator, defaultEmulatorAliases, defaultEmulatorDataset } from '@liry24/igdb/emulator'
 import type { EmulatorDataset, IgdbEmulatorOptions, IgdbEmulatorQueryContext } from '@liry24/igdb/emulator'
 import { igdbImageUrl } from '@liry24/igdb/images'
@@ -23,7 +25,14 @@ import type { IgdbImageFormat, IgdbImageSize, IgdbImageUrlOptions } from '@liry2
 import { decodeTagNumber, encodeTagNumber, TAG_TYPES } from '@liry24/igdb/tags'
 import type { DecodedIgdbTagNumber, IgdbTagType, IgdbTagTypeId } from '@liry24/igdb/tags'
 import { resetIgdbEmulator, setIgdbEmulator } from '@liry24/igdb/testing'
-import { createKvTokenCache, igdbEnv, igdbErrors, useIgdb } from '@liry24/igdb/vitehub'
+import {
+    createKvTokenCache,
+    igdbEnv,
+    igdbErrors,
+    useIgdbMode,
+    useIgdbMultiquery,
+    useIgdbQuery,
+} from '@liry24/igdb/vitehub'
 import type {
     IgdbCacheOptions,
     IgdbCacheTagContext,
@@ -31,10 +40,9 @@ import type {
     IgdbMode,
     IgdbResult,
     IgdbResultError,
-    ViteHubIgdbClient,
     ViteHubKvLike,
 } from '@liry24/igdb/vitehub'
-import { verifyWebhookRequest, verifyWebhookSecret } from '@liry24/igdb/webhooks'
+import { createIgdbWebhooks, verifyWebhookRequest, verifyWebhookSecret } from '@liry24/igdb/webhooks'
 import type { IgdbWebhookEvent, VerifyWebhookOptions, VerifyWebhookResult, WebhookRequest } from '@liry24/igdb/webhooks'
 
 const fetchMock: typeof fetch = async () => new Response('[]', { headers: { 'Content-Type': 'application/json' } })
@@ -178,9 +186,7 @@ const mockKvHandle: ViteHubKvLike = {
     delete: async () => [undefined, undefined],
 }
 const kvTokenCache: IgdbTokenCache = createKvTokenCache({ kv: mockKvHandle, prefix: 'consumer:' })
-const hubClient: ViteHubIgdbClient = useIgdb({ emulator: true, tokenCache: undefined, kv: false })
-const hubQuery = hubClient
-    .query('games')
+const hubQuery = useIgdbQuery('games', { emulator: true, tokenCache: undefined, kv: false })
     .fields('name', 'cover.image_id')
     .where((game) => eq(game.id, 191692))
     .limit(1)
@@ -215,26 +221,28 @@ void hubQuery.cache(false)
 // @ts-expect-error cache() requires maxAge.
 hubQuery.cache({ staleIfError: 60 })
 
-useIgdb({ emulator: 'fallback' })
+useIgdbMode({ emulator: 'fallback' })
 
 // @ts-expect-error The dev option was removed in favor of emulator: 'fallback'.
-useIgdb({ dev: true })
+useIgdbMode({ dev: true })
 
 // @ts-expect-error emulator: 'auto' was removed; omit emulator for the default.
-useIgdb({ emulator: 'auto' })
+useIgdbMode({ emulator: 'auto' })
 
-const hubMode: IgdbMode = hubClient.mode()
+const hubMode: IgdbMode = useIgdbMode({ emulator: true })
 void hubMode
-export type HubModeType = Expect<Equal<ReturnType<ViteHubIgdbClient['mode']>, 'live' | 'emulator' | 'unconfigured'>>
+export type HubModeType = Expect<Equal<ReturnType<typeof useIgdbMode>, 'live' | 'emulator' | 'unconfigured'>>
+const hubMq = useIgdbMultiquery((q) => ({ total: q('games').count() }), { emulator: true })
+void hubMq
 
 // @ts-expect-error Unknown endpoints are rejected on useIgdb().
-hubClient.query('not_an_endpoint')
+useIgdbQuery('not_an_endpoint')
 
 // @ts-expect-error Nested field names are checked against the endpoint on useIgdb().
-hubClient.query('games').fields('cover.not_a_field')
+useIgdbQuery('games').fields('cover.not_a_field')
 
 // @ts-expect-error Search is rejected on non-searchable endpoints in useIgdb().
-hubClient.query('covers').search('zelda')
+useIgdbQuery('covers').search('zelda')
 
 // New core API consumer checks (exclude, count, multiquery, paginate, getIgdbAccessToken, webhooks, dumps)
 const excludedRows = await emulatedClient.query('games').fields('*').exclude('summary').limit(1)
@@ -272,8 +280,15 @@ const tokenPromise: Promise<IgdbToken> = getIgdbAccessToken({
     fetch: fetchMock,
 })
 void tokenPromise
-void client.webhooks.list()
-void client.dumps.list()
+const rateLimiter: IgdbRateLimiter = createRateLimiter({ maxPerSecond: 4, maxConcurrent: 8 })
+createIgdbClient({
+    clientId: 'consumer-check',
+    accessToken: 'consumer-token',
+    rateLimit: rateLimiter,
+    fetch: fetchMock,
+})
+void createIgdbWebhooks(client).list()
+void createIgdbDumps(client).list()
 
 // @liry24/igdb/tags consumer checks
 const tagType: IgdbTagType = 'genre'

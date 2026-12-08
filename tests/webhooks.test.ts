@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { createIgdbClient } from '../src/index.js'
-import { verifyWebhookRequest, verifyWebhookSecret } from '../src/webhooks.js'
+import { createIgdbWebhooks, verifyWebhookRequest, verifyWebhookSecret } from '../src/webhooks.js'
 
 describe('IGDB Webhooks management and verification', () => {
     it('supports register, list, get, delete, and test via client.webhooks', async () => {
@@ -44,16 +44,16 @@ describe('IGDB Webhooks management and verification', () => {
         })
 
         expect(
-            await igdb.webhooks.register('games', {
+            await createIgdbWebhooks(igdb).register('games', {
                 url: 'https://example.com/hook',
                 method: 'update',
                 secret: 'top-secret',
             }),
         ).toEqual(sample)
-        expect(await igdb.webhooks.list()).toEqual([sample])
-        expect(await igdb.webhooks.get(42)).toEqual(sample)
-        expect(await igdb.webhooks.delete(42)).toEqual(sample)
-        expect(await igdb.webhooks.test('games', 42, 1337)).toEqual({ ok: true })
+        expect(await createIgdbWebhooks(igdb).list()).toEqual([sample])
+        expect(await createIgdbWebhooks(igdb).get(42)).toEqual(sample)
+        expect(await createIgdbWebhooks(igdb).delete(42)).toEqual(sample)
+        expect(await createIgdbWebhooks(igdb).test('games', 42, 1337)).toEqual({ ok: true })
 
         expect(calls[0]).toMatchObject({
             method: 'POST',
@@ -144,37 +144,37 @@ describe('IGDB Webhooks management and verification', () => {
             fetch: async () => new Response('OK', { status: 200, headers: { 'content-type': 'text/plain' } }),
         })
 
-        expect(await igdb.webhooks.test('games', 1, 100)).toBe('OK')
+        expect(await createIgdbWebhooks(igdb).test('games', 1, 100)).toBe('OK')
         await expect(
-            igdb.webhooks.register('search', {
+            createIgdbWebhooks(igdb).register('search', {
                 url: 'https://example.com/hook',
                 method: 'update',
                 secret: 'secret',
             }),
         ).rejects.toThrow(TypeError)
         await expect(
-            igdb.webhooks.register('games', {
+            createIgdbWebhooks(igdb).register('games', {
                 url: 'http://example.com/hook',
                 method: 'update',
                 secret: 'secret',
             }),
         ).rejects.toThrow(TypeError)
         await expect(
-            igdb.webhooks.register('games', {
+            createIgdbWebhooks(igdb).register('games', {
                 url: 'https://user:pass@example.com/hook',
                 method: 'update',
                 secret: 'secret',
             }),
         ).rejects.toThrow(TypeError)
         await expect(
-            igdb.webhooks.register('games', {
+            createIgdbWebhooks(igdb).register('games', {
                 url: 'https://example.com/hook#frag',
                 method: 'update',
                 secret: 'secret',
             }),
         ).rejects.toThrow(TypeError)
         await expect(
-            igdb.webhooks.register('games', {
+            createIgdbWebhooks(igdb).register('games', {
                 url: 'https://example.com/hook',
                 method: 'update',
                 secret: 'bad\u0000secret',

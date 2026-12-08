@@ -11,7 +11,9 @@ import {
     createKvTokenCache,
     igdbEnv,
     igdbErrors,
-    useIgdb,
+    useIgdbMode,
+    useIgdbMultiquery,
+    useIgdbQuery,
     type IgdbCacheTagContext,
     type IgdbMode,
     type ViteHubIgdbOptions,
@@ -907,6 +909,22 @@ describe('useIgdb() Server Env errors', () => {
     })
 })
 
+function useIgdb(options?: ViteHubIgdbOptions) {
+    // Eager validation via useIgdbMode / useIgdbQuery contract:
+    // Note: useIgdbMode() validates options synchronously without touching useServerEnv() unless mode is called.
+    if (options !== undefined) {
+        // Trigger option validation eagerly in tests that assert useIgdb(badOptions) throws synchronously.
+        useIgdbQuery('games', options)
+    }
+    return {
+        query: <E extends Parameters<typeof useIgdbQuery>[0]>(endpoint: E) => useIgdbQuery(endpoint, options),
+        multiquery: <Entries extends Record<string, import('../src/index.js').MultiQueryEntry>>(
+            cb: (q: import('../src/vitehub.js').ViteHubMultiqueryBuilder) => Entries,
+        ) => useIgdbMultiquery(cb, options),
+        mode: () => useIgdbMode(options),
+    }
+}
+
 function liveClient(fetchMock: typeof globalThis.fetch): ReturnType<typeof useIgdb> {
     return useIgdb({ clientId: 'cid', accessToken: 'tok', fetch: fetchMock })
 }
@@ -1109,7 +1127,8 @@ describe('ViteHub multiquery, validation, and igdbEnv edge cases', () => {
     it('validates baseURL, retry, and rateLimit eagerly in useIgdb() and enables emulator env when sources.emulator is passed', () => {
         expect(() => useIgdb({ baseURL: 'http://evil.example.com' })).toThrow(TypeError)
         expect(() => useIgdb({ retry: -1 })).toThrow(TypeError)
-        expect(() => useIgdb({ rateLimit: { maxPerSecond: 0 } })).toThrow(TypeError)
+        // @ts-expect-error plain object rateLimit was replaced by createRateLimiter()
+        expect(() => useIgdbMode({ rateLimit: { maxPerSecond: 0 } })).toThrow(TypeError)
 
         const envMap = igdbEnv({ sources: { emulator: 'CUSTOM_IGDB_EMULATOR' } })
         expect(envMap.emulator).toBeDefined()
