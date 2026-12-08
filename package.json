@@ -83,7 +83,7 @@
         "typecheck:package": "tsrs -p tsconfig.consumer.json && tsrs -p tsconfig.consumer.json --module ESNext --moduleResolution Bundler",
         "test": "vitest run",
         "test:watch": "vitest",
-        "deps:update": "taze major -w",
+        "deps:update": "taze",
         "pack:check": "node scripts/verify-package.ts --prepare && npm pack --ignore-scripts --pack-destination .package-check && node --experimental-vm-modules scripts/verify-package.ts --keep",
         "prepack": "npm run build"
     },

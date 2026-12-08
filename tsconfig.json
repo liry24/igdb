@@ -18,11 +18,12 @@
         "types": ["node"]
     },
     "include": [
-        "src/**/*.ts",
-        "tests/**/*.ts",
-        "scripts/**/*.ts",
         "oxfmt.config.ts",
         "oxlint.config.ts",
+        "scripts/**/*.ts",
+        "src/**/*.ts",
+        "taze.config.ts",
+        "tests/**/*.ts",
         "tsdown.config.ts",
         "vitest.config.ts"
     ],
