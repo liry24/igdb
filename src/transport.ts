@@ -137,7 +137,14 @@ export interface Transport {
 type Deadline = {
     signal: AbortSignal
     error(phase: IgdbErrorPhase): IgdbError
+    remainingMs(): number
     dispose(): void
+}
+
+const MAX_TIMEOUT_MS = 2_147_483_647
+
+function monotonicNow(): number {
+    return typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now()
 }
 
 /** Create a lightweight synchronous in-memory token cache safe to share across requests in workerd. */
@@ -243,12 +250,10 @@ function normalizeRetryStatusCodes(codes: readonly number[] | undefined): Readon
 }
 
 function sleepWithBudget(ms: number, budget: Deadline): Promise<void> {
+    if (budget.signal.aborted) return Promise.reject(budget.error('request'))
     if (ms <= 0) return Promise.resolve()
+    const delay = Math.min(ms, MAX_TIMEOUT_MS)
     return new Promise((resolve, reject) => {
-        if (budget.signal.aborted) {
-            reject(budget.error('request'))
-            return
-        }
         const onAbort = (): void => {
             clearTimeout(timer)
             reject(budget.error('request'))
@@ -256,7 +261,7 @@ function sleepWithBudget(ms: number, budget: Deadline): Promise<void> {
         const timer = setTimeout(() => {
             budget.signal.removeEventListener('abort', onAbort)
             resolve()
-        }, ms)
+        }, delay)
         budget.signal.addEventListener('abort', onAbort, { once: true })
     })
 }
@@ -266,11 +271,14 @@ interface RateLimiter {
 }
 
 function createRateLimiter(option: boolean | IgdbRateLimitOptions | undefined): RateLimiter | undefined {
-    if (!option) return undefined
+    if (option === undefined || option === false) return undefined
+    if (option !== true && (typeof option !== 'object' || option === null || Array.isArray(option))) {
+        throw new TypeError('rateLimit must be a boolean or an options object.')
+    }
     const maxPerSecond = option === true ? 4 : (option.maxPerSecond ?? 4)
     const maxConcurrent = option === true ? 8 : (option.maxConcurrent ?? 8)
-    if (typeof maxPerSecond !== 'number' || !Number.isFinite(maxPerSecond) || maxPerSecond <= 0) {
-        throw new TypeError('rateLimit.maxPerSecond must be a positive finite number.')
+    if (typeof maxPerSecond !== 'number' || !Number.isSafeInteger(maxPerSecond) || maxPerSecond < 1) {
+        throw new TypeError('rateLimit.maxPerSecond must be a positive safe integer.')
     }
     if (typeof maxConcurrent !== 'number' || !Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1) {
         throw new TypeError('rateLimit.maxConcurrent must be a positive safe integer.')
@@ -290,44 +298,50 @@ function createRateLimiter(option: boolean | IgdbRateLimitOptions | undefined): 
 
     return {
         async acquire(budget: Deadline): Promise<() => void> {
-            for (;;) {
-                if (budget.signal.aborted) throw budget.error('request')
-                if (active >= maxConcurrent) {
-                    // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits sequentially for a free concurrency slot.
-                    await new Promise<void>((resolve, reject) => {
-                        const onAbort = (): void => {
-                            const idx = waiters.indexOf(onWake)
-                            if (idx !== -1) waiters.splice(idx, 1)
-                            reject(budget.error('request'))
-                        }
-                        const onWake = (): void => {
-                            budget.signal.removeEventListener('abort', onAbort)
-                            resolve()
-                        }
-                        waiters.push(onWake)
-                        budget.signal.addEventListener('abort', onAbort, { once: true })
-                    })
-                    continue
+            let acquired = false
+            try {
+                for (;;) {
+                    if (budget.signal.aborted) throw budget.error('request')
+                    if (active >= maxConcurrent) {
+                        // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits sequentially for a free concurrency slot.
+                        await new Promise<void>((resolve, reject) => {
+                            const onAbort = (): void => {
+                                const idx = waiters.indexOf(onWake)
+                                if (idx !== -1) waiters.splice(idx, 1)
+                                reject(budget.error('request'))
+                            }
+                            const onWake = (): void => {
+                                budget.signal.removeEventListener('abort', onAbort)
+                                resolve()
+                            }
+                            waiters.push(onWake)
+                            budget.signal.addEventListener('abort', onAbort, { once: true })
+                        })
+                        continue
+                    }
+                    const now = monotonicNow()
+                    while (timestamps.length > 0 && now - timestamps[0]! >= windowMs) {
+                        timestamps.shift()
+                    }
+                    if (timestamps.length >= maxPerSecond) {
+                        const waitMs = Math.max(1, Math.ceil(windowMs - (now - timestamps[0]!)))
+                        // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits for the sliding window to advance.
+                        await sleepWithBudget(waitMs, budget)
+                        continue
+                    }
+                    timestamps.push(now)
+                    active += 1
+                    acquired = true
+                    let released = false
+                    return () => {
+                        if (released) return
+                        released = true
+                        active -= 1
+                        wake()
+                    }
                 }
-                const now = Date.now()
-                while (timestamps.length > 0 && now - timestamps[0]! >= windowMs) {
-                    timestamps.shift()
-                }
-                if (timestamps.length >= maxPerSecond) {
-                    const waitMs = Math.max(1, windowMs - (now - timestamps[0]!))
-                    // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits for the sliding window to advance.
-                    await sleepWithBudget(waitMs, budget)
-                    continue
-                }
-                timestamps.push(now)
-                active += 1
-                let released = false
-                return () => {
-                    if (released) return
-                    released = true
-                    active -= 1
-                    wake()
-                }
+            } finally {
+                if (!acquired) wake()
             }
         },
     }
@@ -381,6 +395,7 @@ async function deriveTokenCacheKey(clientId: string, clientSecret: string): Prom
 
 function deadline(timeoutMs: number, external?: AbortSignal): Deadline {
     const controller = new AbortController()
+    const expiresAt = monotonicNow() + timeoutMs
     let timedOut = false
     const abort = () => controller.abort()
     if (external?.aborted) abort()
@@ -394,6 +409,7 @@ function deadline(timeoutMs: number, external?: AbortSignal): Deadline {
     return {
         signal: controller.signal,
         error: (phase) => new IgdbError(timedOut ? 'TIMEOUT' : 'ABORTED', phase),
+        remainingMs: () => Math.max(0, expiresAt - monotonicNow()),
         dispose() {
             clearTimeout(timer)
             external?.removeEventListener('abort', abort)
@@ -490,6 +506,7 @@ async function fetchJsonWithBudget(
     try {
         return await within(response.json(), budget, phase)
     } catch {
+        void response.body?.cancel().catch(() => {})
         if (budget.signal.aborted) throw budget.error(phase)
         throw new IgdbError('INVALID_RESPONSE', phase)
     }
@@ -820,28 +837,32 @@ export function createTransport(options: IgdbClientOptions): Transport {
             let authRetries = 0
             let transientRetries = 0
             for (;;) {
-                const phase = clientSecret === undefined ? 'request' : 'auth'
+                const phase = clientSecret === undefined || transientRetries > 0 ? 'request' : 'auth'
                 if (budget.signal.aborted) throw budget.error(phase)
                 // oxlint-disable-next-line no-await-in-loop -- Auth and retry attempts are inherently sequential.
                 const token = await getToken(budget, staleAccessToken)
                 // oxlint-disable-next-line no-await-in-loop -- Rate limiting must gate each attempt sequentially.
                 const release = rateLimiter ? await rateLimiter.acquire(budget) : undefined
                 try {
-                    // oxlint-disable-next-line no-await-in-loop -- Request attempt runs inside retry loop.
-                    return await json(
-                        `${baseURL}/${path}`,
-                        {
-                            method,
-                            headers: {
-                                'Client-ID': clientId,
-                                Authorization: `Bearer ${token.accessToken}`,
-                                ...init.headers,
+                    try {
+                        // oxlint-disable-next-line no-await-in-loop -- Request attempt runs inside retry loop.
+                        return await json(
+                            `${baseURL}/${path}`,
+                            {
+                                method,
+                                headers: {
+                                    'Client-ID': clientId,
+                                    Authorization: `Bearer ${token.accessToken}`,
+                                    ...init.headers,
+                                },
+                                ...(init.body === undefined ? {} : { body: init.body }),
                             },
-                            ...(init.body === undefined ? {} : { body: init.body }),
-                        },
-                        'request',
-                        budget,
-                    )
+                            'request',
+                            budget,
+                        )
+                    } finally {
+                        release?.()
+                    }
                 } catch (error) {
                     if (
                         clientSecret !== undefined &&
@@ -903,14 +924,25 @@ export function createTransport(options: IgdbClientOptions): Transport {
                                   })
                                 : retryDelayOpt
                         const retryAfterMs = error.retryAfter === undefined ? 0 : Math.ceil(error.retryAfter * 1000)
-                        const waitMs = Math.max(0, Number.isFinite(configuredDelay) ? configuredDelay : 0, retryAfterMs)
+                        if (
+                            typeof configuredDelay !== 'number' ||
+                            !Number.isFinite(configuredDelay) ||
+                            configuredDelay < 0 ||
+                            configuredDelay > MAX_TIMEOUT_MS ||
+                            !Number.isFinite(retryAfterMs) ||
+                            retryAfterMs > MAX_TIMEOUT_MS
+                        ) {
+                            throw error
+                        }
+                        const waitMs = Math.max(configuredDelay, retryAfterMs)
+                        if (waitMs >= budget.remainingMs()) {
+                            throw error
+                        }
                         // oxlint-disable-next-line no-await-in-loop -- Backoff delay before the next retry attempt.
                         await sleepWithBudget(waitMs, budget)
                         continue
                     }
                     throw error
-                } finally {
-                    release?.()
                 }
             }
         } finally {
