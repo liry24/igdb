@@ -57,4 +57,14 @@ export default defineConfig([
         },
         clean: false,
     },
+    {
+        ...baseConfig,
+        entry: ['src/webhooks.ts'],
+        deps: {
+            onlyBundle: [],
+            onlyImport: [],
+            neverBundle: coreNeverBundle,
+        },
+        clean: false,
+    },
 ])

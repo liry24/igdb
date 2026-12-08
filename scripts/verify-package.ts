@@ -123,6 +123,8 @@ async function verify(): Promise<void> {
         'package/dist/testing.js',
         'package/dist/vitehub.d.ts',
         'package/dist/vitehub.js',
+        'package/dist/webhooks.d.ts',
+        'package/dist/webhooks.js',
         'package/package.json',
     ]
     const actualFiles = [...entries.keys()]
@@ -162,6 +164,7 @@ async function verify(): Promise<void> {
         './tags': { types: './dist/tags.d.ts', default: './dist/tags.js' },
         './testing': { types: './dist/testing.d.ts', default: './dist/testing.js' },
         './vitehub': { types: './dist/vitehub.d.ts', default: './dist/vitehub.js' },
+        './webhooks': { types: './dist/webhooks.d.ts', default: './dist/webhooks.js' },
     })
     for (const field of ['dependencies', 'optionalDependencies', 'bundledDependencies', 'bundleDependencies']) {
         const dependencies: unknown = manifest[field]
