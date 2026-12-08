@@ -5,7 +5,11 @@ import {
     type EndpointFields,
     type IgdbClient,
     type IgdbEmulator,
+    type IgdbMultiQuery,
     type IgdbQuery,
+    type MultiqueryBuilder,
+    type MultiQueryEntry,
+    type MultiQueryResult,
     type IgdbTokenCache,
     type OrderExpr,
     type Predicate,
@@ -419,10 +423,80 @@ export class ViteHubIgdbQuery<
     }
 }
 
+/** A ViteHub-native, reusable, immutable IGDB `/multiquery` batch returning `[error, data]` tuples. */
+export class ViteHubIgdbMultiQuery<Result extends Record<string, unknown>> implements PromiseLike<IgdbResult<Result>> {
+    readonly #preview: IgdbMultiQuery<Result>
+    readonly #callback: (q: MultiqueryBuilder) => Record<string, MultiQueryEntry>
+    readonly #cache: NormalizedCacheOptions | undefined
+    readonly #run: (
+        query: { build(): string },
+        callback: (q: MultiqueryBuilder) => Record<string, MultiQueryEntry>,
+        cache: NormalizedCacheOptions | undefined,
+        options?: RequestOptions,
+    ) => Promise<IgdbResult<Result>>
+    #built: string | undefined
+
+    /** @internal */
+    constructor(
+        preview: IgdbMultiQuery<Result>,
+        callback: (q: MultiqueryBuilder) => Record<string, MultiQueryEntry>,
+        cache: NormalizedCacheOptions | undefined,
+        run: (
+            query: { build(): string },
+            callback: (q: MultiqueryBuilder) => Record<string, MultiQueryEntry>,
+            cache: NormalizedCacheOptions | undefined,
+            options?: RequestOptions,
+        ) => Promise<IgdbResult<Result>>,
+    ) {
+        this.#preview = preview
+        this.#callback = callback
+        this.#cache = cache
+        this.#run = run
+    }
+
+    /** Cache live multiquery results with `vite-hub/cache`, keyed by the `.build()` body. */
+    cache(options: IgdbCacheOptions | false): ViteHubIgdbMultiQuery<Result> {
+        return new ViteHubIgdbMultiQuery<Result>(
+            this.#preview,
+            this.#callback,
+            options === false ? undefined : normalizeCacheOptions(options),
+            this.#run,
+        )
+    }
+
+    /** Serialize the APICalypse `/multiquery` body synchronously. */
+    build(): string {
+        return (this.#built ??= this.#preview.build())
+    }
+
+    /** Execute the multiquery and return a ViteHub `[error, data]` Result tuple. */
+    async execute(options?: RequestOptions): Promise<IgdbResult<Result>> {
+        if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
+        return this.#run(this, this.#callback, this.#cache, options)
+    }
+
+    /** Execute for `await` and Promise-compatible consumption, returning `[error, data]`. */
+    // oxlint-disable-next-line unicorn/no-thenable -- MultiQueries intentionally implement PromiseLike for direct await.
+    then<TResult1 = IgdbResult<Result>, TResult2 = never>(
+        onFulfilled?: ((value: IgdbResult<Result>) => TResult1 | PromiseLike<TResult1>) | null,
+        onRejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null,
+    ): Promise<TResult1 | TResult2> {
+        return this.execute().then(onFulfilled, onRejected)
+    }
+}
+
 /** ViteHub-native IGDB client returning `[error, data]` Result tuples. */
 export interface ViteHubIgdbClient {
     /** Choose an IGDB v4 endpoint. This does not perform any network I/O. */
     query<E extends Endpoint>(endpoint: E): ViteHubIgdbQuery<E>
+    /**
+     * Batch up to 10 sub-queries into a single `POST /v4/multiquery` request returning `[error, data]`.
+     *
+     * @see https://api-docs.igdb.com/#multi-query
+     */
+    multiquery<Entries extends Record<string, MultiQueryEntry>>(
+        callback: (q: MultiqueryBuilder) => Entries,
+    ): ViteHubIgdbMultiQuery<MultiQueryResult<Entries>>
     /**
      * Report which source would answer a query executed now, using the same resolution as query execution:
      * - `'live'`: the IGDB API with the resolved Twitch credentials
@@ -599,10 +673,58 @@ export function useIgdb(options: ViteHubIgdbOptions = {}): ViteHubIgdbClient {
 
     const queryExecutor = { execute: executeQuery, count: countQuery }
 
+    async function executeMultiQuery<Result extends Record<string, unknown>>(
+        query: { build(): string },
+        callback: (q: MultiqueryBuilder) => Record<string, MultiQueryEntry>,
+        cache: NormalizedCacheOptions | undefined,
+        requestOptions?: RequestOptions,
+    ): Promise<IgdbResult<Result>> {
+        if (requestOptions?.signal?.aborted) {
+            return [igdbErrors.IGDB_ABORTED({ phase: 'request' }), undefined]
+        }
+
+        const plan = resolveExecution(options)
+        if (plan.mode === 'unconfigured') {
+            return [igdbErrors.IGDB_CONFIG_MISSING(plan.envKey === undefined ? {} : { envKey: plan.envKey }), undefined]
+        }
+
+        if (plan.mode === 'live' && cache !== undefined) {
+            return executeCached(
+                cache,
+                'games',
+                query.build(),
+                (sharedOptions) =>
+                    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Callback entries match Result.
+                    getLiveClient(plan).multiquery(callback).execute(sharedOptions) as Promise<Result>,
+                requestOptions,
+                'multiquery',
+            )
+        }
+
+        const client =
+            plan.mode === 'emulator'
+                ? getEmulatorClient(plan.emulator ?? (await getOrCreateEmulator()))
+                : getLiveClient(plan)
+
+        try {
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Callback entries match Result.
+            const data = (await client.multiquery(callback).execute(requestOptions)) as Result
+            return [undefined, data]
+        } catch (error) {
+            return [mapIgdbError(error), undefined]
+        }
+    }
+
     return {
         query<E extends Endpoint>(endpoint: E): ViteHubIgdbQuery<E> {
             const preview = inertPreviewClient.query(endpoint)
             return new ViteHubIgdbQuery<E>(endpoint, preview, {}, queryExecutor)
+        },
+        multiquery<Entries extends Record<string, MultiQueryEntry>>(
+            callback: (q: MultiqueryBuilder) => Entries,
+        ): ViteHubIgdbMultiQuery<MultiQueryResult<Entries>> {
+            const preview = inertPreviewClient.multiquery(callback)
+            return new ViteHubIgdbMultiQuery<MultiQueryResult<Entries>>(preview, callback, undefined, executeMultiQuery)
         },
         mode(): IgdbMode {
             return resolveExecution(options).mode

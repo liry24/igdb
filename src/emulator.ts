@@ -1014,6 +1014,67 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
     const { tables, indexes } = buildTables(options.data, mode)
     const aliases = buildAliases(options.aliases, mode)
 
+    const evaluatePlan = (subPlan: QueryPlan): unknown => {
+        const source = tables.get(subPlan.endpoint)
+        if (subPlan.mode === 'count') {
+            if (!source || source.length === 0) return { count: 0 }
+            let rows: readonly EntityRecord[] = source
+            if (subPlan.search !== undefined) {
+                rows = filterAndRankBySearch(rows, subPlan.search, aliases)
+            }
+            if (subPlan.where !== undefined) {
+                const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables, indexes)
+                rows = rows.filter(matches)
+            }
+            return { count: rows.length }
+        }
+        const offset = subPlan.offset ?? 0
+        const limit = subPlan.limit ?? 10
+        if (!source || source.length === 0 || offset >= source.length) {
+            return []
+        }
+        let page: readonly EntityRecord[]
+        if (subPlan.search === undefined && subPlan.orderBy === undefined) {
+            if (subPlan.where === undefined) {
+                page = source.slice(offset, offset + limit)
+            } else {
+                const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables, indexes)
+                const collected: EntityRecord[] = []
+                let skipped = 0
+                for (const record of source) {
+                    if (!matches(record)) continue
+                    if (skipped < offset) {
+                        skipped += 1
+                        continue
+                    }
+                    collected.push(record)
+                    if (collected.length >= limit) break
+                }
+                page = collected
+            }
+        } else {
+            let rows: readonly EntityRecord[] = source
+            if (subPlan.search !== undefined) {
+                rows = filterAndRankBySearch(rows, subPlan.search, aliases)
+            }
+            if (subPlan.where !== undefined) {
+                const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables, indexes)
+                rows = rows.filter(matches)
+            }
+            if (subPlan.orderBy !== undefined) {
+                rows = sortRows(rows, subPlan.endpoint, subPlan.orderBy, tables, indexes)
+            }
+            page = rows.slice(offset, offset + limit)
+        }
+        if (page.length === 0) return []
+        const projection = buildProjectionTree(subPlan.endpoint, subPlan.fields, tables, indexes)
+        const exclusion = buildExclusionTree(subPlan.exclude)
+        return page.map((record) => {
+            const projected = projectEntity(record, projection)
+            return exclusion ? applyExclusions(projected, exclusion) : projected
+        })
+    }
+
     const execute: EmulatorExecutor = async (
         plan: QueryPlan,
         query: string,
@@ -1033,66 +1094,17 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
         }
         if (signal.aborted) return []
 
-        const source = tables.get(plan.endpoint)
-        if (plan.mode === 'count') {
-            if (!source || source.length === 0) return { count: 0 }
-            let rows: readonly EntityRecord[] = source
-            if (plan.search !== undefined) {
-                rows = filterAndRankBySearch(rows, plan.search, aliases)
-            }
-            if (plan.where !== undefined) {
-                const matches = compilePredicate(plan.endpoint, plan.where, tables, indexes)
-                rows = rows.filter(matches)
-            }
-            return { count: rows.length }
-        }
-        const offset = plan.offset ?? 0
-        const limit = plan.limit ?? 10
-        if (!source || source.length === 0 || offset >= source.length) {
-            return []
-        }
-
-        let page: readonly EntityRecord[]
-        if (plan.search === undefined && plan.orderBy === undefined) {
-            if (plan.where === undefined) {
-                page = source.slice(offset, offset + limit)
-            } else {
-                const matches = compilePredicate(plan.endpoint, plan.where, tables, indexes)
-                const collected: EntityRecord[] = []
-                let skipped = 0
-                for (const record of source) {
-                    if (!matches(record)) continue
-                    if (skipped < offset) {
-                        skipped += 1
-                        continue
-                    }
-                    collected.push(record)
-                    if (collected.length >= limit) break
+        if (plan.mode === 'multiquery' && plan.multiquery !== undefined) {
+            return plan.multiquery.map(({ name, plan: subPlan }) => {
+                const value = evaluatePlan(subPlan)
+                if (subPlan.mode === 'count') {
+                    const count = isRecord(value) && typeof value.count === 'number' ? value.count : 0
+                    return { name, count }
                 }
-                page = collected
-            }
-        } else {
-            let rows: readonly EntityRecord[] = source
-            if (plan.search !== undefined) {
-                rows = filterAndRankBySearch(rows, plan.search, aliases)
-            }
-            if (plan.where !== undefined) {
-                const matches = compilePredicate(plan.endpoint, plan.where, tables, indexes)
-                rows = rows.filter(matches)
-            }
-            if (plan.orderBy !== undefined) {
-                rows = sortRows(rows, plan.endpoint, plan.orderBy, tables, indexes)
-            }
-            page = rows.slice(offset, offset + limit)
+                return { name, result: value }
+            })
         }
-
-        if (page.length === 0) return []
-        const projection = buildProjectionTree(plan.endpoint, plan.fields, tables, indexes)
-        const exclusion = buildExclusionTree(plan.exclude)
-        return page.map((record) => {
-            const projected = projectEntity(record, projection)
-            return exclusion ? applyExclusions(projected, exclusion) : projected
-        })
+        return evaluatePlan(plan)
     }
 
     const adapter = Object.freeze({ [EMULATOR_TRANSPORT]: execute })

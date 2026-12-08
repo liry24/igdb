@@ -1,4 +1,11 @@
 import { endpoints } from './endpoints.js'
+import {
+    createMultiQuery,
+    type IgdbMultiQuery,
+    type MultiqueryBuilder,
+    type MultiQueryEntry,
+    type MultiQueryResult,
+} from './multiquery.js'
 import { createQuery, type IgdbQuery } from './query.js'
 import type { Endpoint } from './schema.js'
 import { createTransport, type IgdbClientOptions } from './transport.js'
@@ -6,6 +13,25 @@ import { createTransport, type IgdbClientOptions } from './transport.js'
 export interface IgdbClient {
     /** Choose an IGDB v4 endpoint. This does not perform any network I/O. */
     query<E extends Endpoint>(endpoint: E): IgdbQuery<E>
+    /**
+     * Batch up to 10 sub-queries (including `.count()`) into a single `POST /v4/multiquery` request.
+     *
+     * @param callback - Builder callback returning an object of 1 to 10 sub-queries created via `q(endpoint)` or `q.from(query)`.
+     * @returns A reusable, immutable `IgdbMultiQuery` resolving to an object keyed by the returned map.
+     * @throws {TypeError} When `callback` is not a function or returns invalid/foreign entries.
+     * @throws {RangeError} When fewer than 1 or more than 10 sub-queries are returned.
+     * @example
+     * ```ts
+     * const res = await igdb.multiquery((q) => ({
+     *   total: q('games').where((g) => gte(g.rating, 80)).count(),
+     *   items: q('games').fields('id', 'name', 'rating').where((g) => gte(g.rating, 80)).limit(20),
+     * }))
+     * ```
+     * @see https://api-docs.igdb.com/#multi-query
+     */
+    multiquery<Entries extends Record<string, MultiQueryEntry>>(
+        callback: (q: MultiqueryBuilder) => Entries,
+    ): IgdbMultiQuery<MultiQueryResult<Entries>>
 }
 
 /** Create a zero-dependency IGDB client using a token or Twitch client secret. */
@@ -17,6 +43,11 @@ export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
                 throw new TypeError('Unknown IGDB endpoint.')
             }
             return createQuery(endpoint, transport)
+        },
+        multiquery<Entries extends Record<string, MultiQueryEntry>>(
+            callback: (q: MultiqueryBuilder) => Entries,
+        ): IgdbMultiQuery<MultiQueryResult<Entries>> {
+            return createMultiQuery(transport, callback)
         },
     }
 }

@@ -12,7 +12,8 @@ import type { Endpoint } from './schema.js'
 import type { RequestOptions, Transport } from './transport.js'
 import type { EndpointFields, QueryResult, ValidateExcludeFields, ValidateFields } from './types.js'
 
-interface QueryState {
+/** @internal */
+export interface QueryState {
     readonly fields: readonly string[]
     readonly exclude?: readonly string[] | undefined
     readonly where?: string | undefined
@@ -47,6 +48,7 @@ export class IgdbQuery<
         this.#endpoint = endpoint
         this.#transport = transport
         this.#state = state
+        querySnapshots.set(this, { endpoint, state })
     }
 
     /** Replace the selected fields. Dotted paths expand related records. */
@@ -241,6 +243,18 @@ export class IgdbQuery<
             ...update,
         })
     }
+}
+
+const querySnapshots: WeakMap<object, { readonly endpoint: Endpoint; readonly state: QueryState }> =
+    /* @__PURE__ */ new WeakMap()
+
+/** @internal Read the endpoint and immutable state of an `IgdbQuery` for `q.from()`. */
+export function getQuerySnapshot(query: object): { readonly endpoint: Endpoint; readonly state: QueryState } {
+    const snapshot = typeof query === 'object' && query !== null ? querySnapshots.get(query) : undefined
+    if (!snapshot) {
+        throw new TypeError('Expected an IgdbQuery created by createIgdbClient().query().')
+    }
+    return snapshot
 }
 
 /** @internal */

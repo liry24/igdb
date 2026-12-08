@@ -40,3 +40,11 @@ export {
     type RequestOptions,
 } from './transport.js'
 export type { EndpointFields, QueryResult, ValidateExcludeFields, ValidateFields } from './types.js'
+export type {
+    IgdbCountSubQuery,
+    IgdbMultiQuery,
+    IgdbSubQuery,
+    MultiqueryBuilder,
+    MultiQueryEntry,
+    MultiQueryResult,
+} from './multiquery.js'

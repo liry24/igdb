@@ -47,9 +47,15 @@ export interface OrderAst {
     readonly direction: 'asc' | 'desc'
 }
 
+export interface MultiQueryPlanEntry {
+    readonly name: string
+    readonly plan: QueryPlan
+}
+
 export interface QueryPlan {
-    readonly mode?: 'query' | 'count' | undefined
+    readonly mode?: 'query' | 'count' | 'multiquery' | undefined
     readonly endpoint: Endpoint
+    readonly multiquery?: readonly MultiQueryPlanEntry[] | undefined
     readonly fields: readonly string[]
     readonly exclude?: readonly string[] | undefined
     readonly where?: PredicateAst | undefined
