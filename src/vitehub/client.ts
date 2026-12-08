@@ -12,6 +12,7 @@ import {
     type MultiQueryResult,
     type IgdbTokenCache,
     type OrderExpr,
+    type PaginateOptions,
     type Predicate,
     type QueryResult,
     type RequestOptions,
@@ -397,6 +398,49 @@ export class ViteHubIgdbQuery<
     async count(options?: RequestOptions): Promise<IgdbResult<number>> {
         if (options?.timeoutMs !== undefined) validateTimeoutMs(options.timeoutMs)
         return this.#run.count(this.#endpoint, this, this.#clauses, options)
+    }
+
+    /**
+     * Iterate through pages sequentially, yielding `[error, page]` ViteHub Result tuples.
+     * Stops immediately after yielding an error, an empty page, a partial page, or `maxPages`.
+     *
+     * @param options - Optional `pageSize` (1–500), `maxPages`, `signal`, and timeout settings.
+     * @returns An `AsyncGenerator` of `[error, page]` Result tuples.
+     * @throws {RangeError} When `pageSize` or `maxPages` is out of range.
+     * @see https://api-docs.igdb.com/#pagination
+     */
+    async *paginate(
+        options?: PaginateOptions,
+    ): AsyncGenerator<IgdbResult<QueryResult<E, Selection, Excluded>[]>, void, undefined> {
+        const pageSize = options?.pageSize ?? this.#clauses.limit ?? 500
+        if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500) {
+            throw new RangeError('pageSize must be an integer from 1 to 500.')
+        }
+        const maxPages = options?.maxPages
+        if (maxPages !== undefined && (!Number.isSafeInteger(maxPages) || maxPages < 1)) {
+            throw new RangeError('maxPages must be a positive safe integer.')
+        }
+        const requestOptions: RequestOptions | undefined =
+            options === undefined
+                ? undefined
+                : {
+                      ...(options.signal === undefined ? {} : { signal: options.signal }),
+                      ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+                  }
+        let offset = this.#clauses.offset ?? 0
+        const pageLimit = maxPages ?? Number.POSITIVE_INFINITY
+        for (let pageIndex = 0; pageIndex < pageLimit; pageIndex += 1) {
+            // oxlint-disable-next-line no-await-in-loop -- Pagination fetches pages sequentially until exhausted.
+            const result = await this.limit(pageSize).offset(offset).execute(requestOptions)
+            if (result[0] !== undefined) {
+                yield result
+                break
+            }
+            if (result[1].length === 0) break
+            yield result
+            if (result[1].length < pageSize) break
+            offset += pageSize
+        }
     }
 
     /** Execute for `await` and Promise-compatible consumption, returning `[error, data]`. */
