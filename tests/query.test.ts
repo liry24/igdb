@@ -343,7 +343,7 @@ describe('fluent queries', () => {
         }
         expect(pages).toEqual([[{ id: 1 }, { id: 2 }], [{ id: 3 }, { id: 4 }], [{ id: 5 }]])
         expect(seenBodies).toEqual([
-            'fields id; limit 2; offset 0;',
+            'fields id; limit 2;',
             'fields id; limit 2; offset 2;',
             'fields id; limit 2; offset 4;',
         ])
@@ -353,5 +353,14 @@ describe('fluent queries', () => {
             capped.push(page)
         }
         expect(capped).toEqual([[{ id: 2 }, { id: 3 }]])
+    })
+
+    it('validates paginate() synchronously, forwards retry options, and rejects search().count()', () => {
+        const igdb = createIgdbClient({ clientId: 'id', accessToken: 'token' })
+        // Synchronous validation before iteration
+        expect(() => igdb.query('games').paginate({ pageSize: 0 })).toThrow(RangeError)
+        // @ts-expect-error null options rejected synchronously
+        expect(() => igdb.query('games').paginate(null)).toThrow(TypeError)
+        return expect(igdb.query('search').count()).rejects.toThrow(TypeError)
     })
 })

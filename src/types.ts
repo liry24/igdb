@@ -89,8 +89,8 @@ type NestedPaths<Paths extends string, Key extends string> = Paths extends `${Ke
 type TopLevelPaths<Paths extends string> = Exclude<Paths, `${string}.${string}`>
 
 type SelectedKeys<T, Selection extends string, Excluded extends string = never> = Exclude<
-    Extract<'*' extends Selection ? keyof T : Head<Selection> | 'id', keyof T>,
-    TopLevelPaths<Excluded>
+    Extract<string extends Selection ? keyof T : '*' extends Selection ? keyof T : Head<Selection> | 'id', keyof T>,
+    string extends Excluded ? never : TopLevelPaths<Excluded>
 >
 
 type ExpandedValue<T, Selection extends string, Excluded extends string = never> =
@@ -118,4 +118,4 @@ export type QueryResult<
     E extends Endpoint,
     Selection extends string = 'id',
     Excluded extends string = never,
-> = ProjectEntity<EndpointMap[E], Selection, Excluded>
+> = E extends Endpoint ? ProjectEntity<EndpointMap[E], Selection, Excluded> : never

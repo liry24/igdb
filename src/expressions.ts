@@ -88,12 +88,23 @@ function getOrderEntry<E extends Endpoint>(value: OrderExpr<E>): OrderEntry<E> {
     return entry as OrderEntry<E>
 }
 
+const RESERVED_FIELD_PROPS: ReadonlySet<string> = /* @__PURE__ */ new Set([
+    'then',
+    'toJSON',
+    'toString',
+    'valueOf',
+    'constructor',
+    'prototype',
+    '__proto__',
+    'hasOwnProperty',
+])
+
 function createReference(endpoint: Endpoint, path: string): object {
     const children = new Map<string, object>()
     const reference = new Proxy(Object.freeze({}), {
         get(_target, key): unknown {
-            // Field references must not become thenables when returned by a callback.
-            if (typeof key !== 'string' || key === 'then') return undefined
+            // Field references must not become thenables or break JS serialization/introspection.
+            if (typeof key !== 'string' || RESERVED_FIELD_PROPS.has(key)) return undefined
             if (!fieldNamePattern.test(key)) throw new TypeError('Invalid IGDB field name.')
             let child = children.get(key)
             if (!child) {
@@ -113,9 +124,27 @@ export function createFields<E extends Endpoint>(endpoint: E): EndpointFields<E>
     return createReference(endpoint, '') as EndpointFields<E>
 }
 
+function hasDisallowedControlOrSurrogate(value: string): boolean {
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i)
+        if ((code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) return true
+        if (code >= 0xd800 && code <= 0xdbff) {
+            const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
+            if (next < 0xdc00 || next > 0xdfff) return true
+            i++
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+            return true
+        }
+    }
+    return false
+}
+
 /** @internal The shared serializer for APICalypse string values. */
 export function escapeString(value: string): string {
     if (typeof value !== 'string') throw new TypeError('Expected a string.')
+    if (hasDisallowedControlOrSurrogate(value)) {
+        throw new TypeError('IGDB string values must not contain control characters or unpaired surrogates.')
+    }
     return JSON.stringify(value)
 }
 
@@ -128,6 +157,13 @@ function validateScalar(value: unknown): Scalar {
 
 function formatScalar(value: Scalar): string {
     if (typeof value === 'string') return escapeString(value)
+    if (typeof value === 'number') {
+        const text = String(value)
+        if (text.includes('e') || text.includes('E')) {
+            throw new RangeError('IGDB numeric values must not require scientific notation.')
+        }
+        return text
+    }
     return String(value)
 }
 
@@ -258,6 +294,9 @@ function stringMatch<E extends Endpoint>(
 ): Predicate<E> {
     const reference = getReference(field)
     if (typeof value !== 'string') throw new TypeError('String match helpers require a string value.')
+    if (mode !== 'exact' && value.length === 0) {
+        throw new RangeError('Wildcard string match helpers require a non-empty string value.')
+    }
     if (typeof caseSensitive !== 'boolean') throw new TypeError('caseSensitive must be a boolean.')
     const op = caseSensitive ? '=' : '~'
     const escaped = escapeString(value)

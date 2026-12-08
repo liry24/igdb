@@ -178,6 +178,9 @@ export class IgdbSubQuery<
 
     /** Convert this sub-query into a `/{endpoint}/count` sub-query inside the multiquery batch. */
     count(): IgdbCountSubQuery<E> {
+        if (this.#endpoint === 'search') {
+            throw new TypeError('The IGDB search endpoint does not support count().')
+        }
         return new IgdbCountSubQuery<E>(this.#scope, this.#endpoint, this.#state)
     }
 
@@ -236,6 +239,7 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
     constructor(transport: Transport, entries: readonly CompiledMultiEntry[]) {
         this.#transport = transport
         this.#entries = entries
+        multiQuerySnapshots.set(this, entries)
     }
 
     /**
@@ -303,22 +307,29 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
             if (!matched) {
                 throw new IgdbError('INVALID_RESPONSE', 'request')
             }
+            let entryValue: unknown
             if (entry.mode === 'count') {
-                const count: unknown = Reflect.get(matched, 'count')
+                const count: unknown = Object.hasOwn(matched, 'count') ? Reflect.get(matched, 'count') : undefined
                 if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
                     throw new IgdbError('INVALID_RESPONSE', 'request')
                 }
-                output[name] = count
+                entryValue = count
             } else {
-                const rows: unknown = Reflect.get(matched, 'result')
+                const rows: unknown = Object.hasOwn(matched, 'result') ? Reflect.get(matched, 'result') : undefined
                 if (
                     !Array.isArray(rows) ||
                     rows.some((row: unknown) => row === null || typeof row !== 'object' || Array.isArray(row))
                 ) {
                     throw new IgdbError('INVALID_RESPONSE', 'request')
                 }
-                output[name] = rows
+                entryValue = rows
             }
+            Object.defineProperty(output, name, {
+                value: entryValue,
+                enumerable: true,
+                writable: true,
+                configurable: true,
+            })
         }
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Each entry is validated against its mode (count vs rows).
         return output as Result
@@ -332,6 +343,29 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
     ): Promise<TResult1 | TResult2> {
         return this.execute().then(onFulfilled, onRejected)
     }
+}
+
+const RESERVED_MULTIQUERY_NAMES: ReadonlySet<string> = /* @__PURE__ */ new Set([
+    '__proto__',
+    'constructor',
+    'prototype',
+])
+
+const multiQuerySnapshots: WeakMap<object, readonly CompiledMultiEntry[]> = /* @__PURE__ */ new WeakMap()
+
+/** @internal Read compiled immutable multiquery entries so ViteHub can replay without re-invoking the callback. */
+export function getMultiQueryEntries(query: object): readonly CompiledMultiEntry[] {
+    const entries = multiQuerySnapshots.get(query)
+    if (!entries) throw new TypeError('Expected an IgdbMultiQuery created by multiquery().')
+    return entries
+}
+
+/** @internal Replay pre-compiled multiquery entries against a target transport. */
+export function replayMultiQuery<Result extends Record<string, unknown>>(
+    transport: Transport,
+    entries: readonly CompiledMultiEntry[],
+): IgdbMultiQuery<Result> {
+    return new IgdbMultiQuery<Result>(transport, entries)
 }
 
 /** @internal */
@@ -368,6 +402,10 @@ export function createMultiQuery<Entries extends Record<string, MultiQueryEntry>
         throw new RangeError('multiquery() requires between 1 and 10 sub-queries.')
     }
     const compiled: CompiledMultiEntry[] = rawEntries.map(([name, value]) => {
+        // oxlint-disable-next-line no-control-regex -- Intentionally rejecting ASCII control chars in multiquery keys.
+        if (name.length === 0 || RESERVED_MULTIQUERY_NAMES.has(name) || /[\u0000-\u001F\u007F"\\{};]/.test(name)) {
+            throw new TypeError(`Invalid multiquery entry name: "${name}".`)
+        }
         const entry = typeof value === 'object' && value !== null ? entryRegistry.get(value) : undefined
         if (!entry || entry.scope !== scope) {
             throw new TypeError(`Invalid multiquery entry "${name}": expected a sub-query created by this callback.`)

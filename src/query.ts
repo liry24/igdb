@@ -254,6 +254,9 @@ export class IgdbQuery<
      * @see https://api-docs.igdb.com/#examples
      */
     async count(options?: RequestOptions): Promise<number> {
+        if (this.#endpoint === 'search') {
+            throw new TypeError('The IGDB search endpoint does not support count().')
+        }
         const plan: QueryPlan = {
             mode: 'count',
             endpoint: this.#endpoint,
@@ -262,18 +265,14 @@ export class IgdbQuery<
             search: this.#state.searchRaw,
         }
         const result = await this.#transport.request(`${this.#endpoint}/count`, this.buildCount(), options, plan)
-        if (
-            typeof result !== 'object' ||
-            result === null ||
-            Array.isArray(result) ||
-            !('count' in result) ||
-            typeof result.count !== 'number' ||
-            !Number.isSafeInteger(result.count) ||
-            result.count < 0
-        ) {
+        if (typeof result !== 'object' || result === null || Array.isArray(result) || !Object.hasOwn(result, 'count')) {
             throw new IgdbError('INVALID_RESPONSE', 'request')
         }
-        return result.count
+        const count: unknown = Reflect.get(result, 'count')
+        if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+            throw new IgdbError('INVALID_RESPONSE', 'request')
+        }
+        return count
     }
 
     /**
@@ -322,7 +321,10 @@ export class IgdbQuery<
      * ```
      * @see https://api-docs.igdb.com/#pagination
      */
-    async *paginate(options?: PaginateOptions): AsyncGenerator<QueryResult<E, Selection, Excluded>[], void, undefined> {
+    paginate(options?: PaginateOptions): AsyncGenerator<QueryResult<E, Selection, Excluded>[], void, undefined> {
+        if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+            throw new TypeError('paginate() options must be an object.')
+        }
         const pageSize = options?.pageSize ?? this.#state.limit ?? 500
         if (!Number.isSafeInteger(pageSize) || pageSize < 1 || pageSize > 500) {
             throw new RangeError('pageSize must be an integer from 1 to 500.')
@@ -331,21 +333,32 @@ export class IgdbQuery<
         if (maxPages !== undefined && (!Number.isSafeInteger(maxPages) || maxPages < 1)) {
             throw new RangeError('maxPages must be a positive safe integer.')
         }
-        const requestOptions: RequestOptions | undefined =
-            options === undefined
-                ? undefined
-                : {
-                      ...(options.signal === undefined ? {} : { signal: options.signal }),
-                      ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-                  }
+        let requestOptions: RequestOptions | undefined
+        if (options !== undefined) {
+            const { pageSize: _ps, maxPages: _mp, ...rest } = options
+            requestOptions = rest
+        }
+        return this.#paginatePages(pageSize, maxPages, requestOptions)
+    }
+
+    async *#paginatePages(
+        pageSize: number,
+        maxPages: number | undefined,
+        requestOptions: RequestOptions | undefined,
+    ): AsyncGenerator<QueryResult<E, Selection, Excluded>[], void, undefined> {
         let offset = this.#state.offset ?? 0
         const pageLimit = maxPages ?? Number.POSITIVE_INFINITY
         for (let pageIndex = 0; pageIndex < pageLimit; pageIndex += 1) {
+            const pageQuery =
+                offset === 0 && this.#state.offset === undefined
+                    ? this.limit(pageSize)
+                    : this.limit(pageSize).offset(offset)
             // oxlint-disable-next-line no-await-in-loop -- Pagination fetches pages sequentially until exhausted.
-            const page = await this.limit(pageSize).offset(offset).execute(requestOptions)
+            const page = await pageQuery.execute(requestOptions)
             if (page.length === 0) break
             yield page
             if (page.length < pageSize) break
+            if (offset > Number.MAX_SAFE_INTEGER - pageSize) break
             offset += pageSize
         }
     }
