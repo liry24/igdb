@@ -147,6 +147,62 @@ export class IgdbQuery<
         return clauses.join(' ')
     }
 
+    /**
+     * Serialize the APICalypse body for `POST /v4/{endpoint}/count` without executing network I/O.
+     * Includes only `search` and `where` clauses because `/count` ignores field selection, sorting, and pagination.
+     *
+     * @returns The serialized APICalypse count query body (empty string when no filter or search is set).
+     * @example
+     * ```ts
+     * igdb.query('games').where((g) => gte(g.rating, 80)).buildCount()
+     * // => 'where rating >= 80;'
+     * ```
+     * @see https://api-docs.igdb.com/#examples
+     */
+    buildCount(): string {
+        const { where, search } = this.#state
+        const clauses: string[] = []
+        if (search !== undefined) clauses.push(`search ${search};`)
+        if (where !== undefined) clauses.push(`where ${where};`)
+        return clauses.join(' ')
+    }
+
+    /**
+     * Count matching records via `POST /v4/{endpoint}/count`.
+     * Uses only the configured `where` and `search` clauses.
+     *
+     * @param options - Optional per-request `signal` or timeout override.
+     * @returns Total number of matching records.
+     * @throws {IgdbError} When authentication, transport, HTTP status, or `{ count }` response validation fails.
+     * @example
+     * ```ts
+     * const total = await igdb.query('games').where((g) => gte(g.rating, 80)).count()
+     * ```
+     * @see https://api-docs.igdb.com/#examples
+     */
+    async count(options?: RequestOptions): Promise<number> {
+        const plan: QueryPlan = {
+            mode: 'count',
+            endpoint: this.#endpoint,
+            fields: this.#state.fields,
+            where: this.#state.whereAst,
+            search: this.#state.searchRaw,
+        }
+        const result = await this.#transport.request(`${this.#endpoint}/count`, this.buildCount(), options, plan)
+        if (
+            typeof result !== 'object' ||
+            result === null ||
+            Array.isArray(result) ||
+            !('count' in result) ||
+            typeof result.count !== 'number' ||
+            !Number.isSafeInteger(result.count) ||
+            result.count < 0
+        ) {
+            throw new IgdbError('INVALID_RESPONSE', 'request')
+        }
+        return result.count
+    }
+
     /** Fetch one page. The response is not mapped or fully schema-validated. */
     async execute(options?: RequestOptions): Promise<QueryResult<E, Selection, Excluded>[]> {
         const plan: QueryPlan = {

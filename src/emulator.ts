@@ -1034,6 +1034,18 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
         if (signal.aborted) return []
 
         const source = tables.get(plan.endpoint)
+        if (plan.mode === 'count') {
+            if (!source || source.length === 0) return { count: 0 }
+            let rows: readonly EntityRecord[] = source
+            if (plan.search !== undefined) {
+                rows = filterAndRankBySearch(rows, plan.search, aliases)
+            }
+            if (plan.where !== undefined) {
+                const matches = compilePredicate(plan.endpoint, plan.where, tables, indexes)
+                rows = rows.filter(matches)
+            }
+            return { count: rows.length }
+        }
         const offset = plan.offset ?? 0
         const limit = plan.limit ?? 10
         if (!source || source.length === 0 || offset >= source.length) {

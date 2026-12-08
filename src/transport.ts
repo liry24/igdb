@@ -245,7 +245,7 @@ export function createTransport(options: IgdbClientOptions): Transport {
         const executor = resolveEmulatorExecutor(options.emulator)
         return {
             async request(endpoint, body, requestOptions, plan) {
-                if (!/^[a-z][a-z0-9_]*$/.test(endpoint)) throw new TypeError('Invalid IGDB endpoint.')
+                if (!/^[a-z][a-z0-9_]*(?:\/count)?$/.test(endpoint)) throw new TypeError('Invalid IGDB endpoint.')
                 if (typeof body !== 'string') throw new TypeError('The query body must be a string.')
                 if (!plan) throw new TypeError('Emulator requests require a structured query plan.')
                 const budget = deadline(
@@ -499,7 +499,7 @@ export function createTransport(options: IgdbClientOptions): Transport {
 
     return {
         async request(endpoint, body, requestOptions = {}) {
-            if (!/^[a-z][a-z0-9_]*$/.test(endpoint)) throw new TypeError('Invalid IGDB endpoint.')
+            if (!/^[a-z][a-z0-9_]*(?:\/count)?$/.test(endpoint)) throw new TypeError('Invalid IGDB endpoint.')
             if (typeof body !== 'string') throw new TypeError('The query body must be a string.')
             const budget = deadline(validateTimeout(requestOptions.timeoutMs ?? defaultTimeout), requestOptions.signal)
             try {

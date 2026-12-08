@@ -269,4 +269,51 @@ describe('fluent queries', () => {
         // @ts-expect-error nested wildcard is invalid
         expect(() => base.exclude('cover.*')).toThrow(TypeError)
     })
+
+    it('executes POST /v4/{endpoint}/count via count() and builds count bodies without fields/sort/limit', async () => {
+        let capturedUrl = ''
+        let capturedBody = ''
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            fetch: async (input, init) => {
+                capturedUrl = typeof input === 'string' ? input : ''
+                capturedBody = typeof init?.body === 'string' ? init.body : ''
+                return new Response(JSON.stringify({ count: 42 }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                })
+            },
+        })
+
+        const query = igdb
+            .query('games')
+            .fields('id', 'name')
+            .where((g) => gte(g.rating, 80))
+            .orderBy((g) => desc(g.rating))
+            .limit(10)
+            .offset(20)
+
+        expect(query.buildCount()).toBe('where rating >= 80;')
+        const total = await query.count()
+        expect(total).toBe(42)
+        expect(capturedUrl).toBe('https://api.igdb.com/v4/games/count')
+        expect(capturedBody).toBe('where rating >= 80;')
+    })
+
+    it('rejects malformed count() responses with INVALID_RESPONSE', async () => {
+        const igdb = createIgdbClient({
+            clientId: 'id',
+            accessToken: 'token',
+            fetch: async () =>
+                new Response(JSON.stringify({ count: -1 }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                }),
+        })
+        await expect(igdb.query('games').count()).rejects.toMatchObject({
+            code: 'INVALID_RESPONSE',
+            phase: 'request',
+        })
+    })
 })

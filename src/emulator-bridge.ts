@@ -48,6 +48,7 @@ export interface OrderAst {
 }
 
 export interface QueryPlan {
+    readonly mode?: 'query' | 'count' | undefined
     readonly endpoint: Endpoint
     readonly fields: readonly string[]
     readonly exclude?: readonly string[] | undefined

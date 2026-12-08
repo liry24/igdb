@@ -499,4 +499,28 @@ describe('IGDB emulator', () => {
             1, 3,
         ])
     })
+
+    it('evaluates count() against filtered and searched records ignoring limit/offset', async () => {
+        const igdb = createIgdbClient({
+            emulator: createIgdbEmulator({
+                mode: 'replace',
+                data: {
+                    games: [
+                        { id: 1, name: 'Alpha', rating: 90 },
+                        { id: 2, name: 'Beta', rating: 85 },
+                        { id: 3, name: 'Gamma', rating: 60 },
+                    ],
+                },
+            }),
+        })
+
+        expect(await igdb.query('games').limit(1).offset(1).count()).toBe(3)
+        expect(
+            await igdb
+                .query('games')
+                .where((g) => gte(g.rating, 80))
+                .limit(1)
+                .count(),
+        ).toBe(2)
+    })
 })
