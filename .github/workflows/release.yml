@@ -45,6 +45,43 @@ jobs:
               with:
                   token: ${{ secrets.GITHUB_TOKEN }}
                   prerelease: ${{ inputs.prerelease }}
+            - name: Find open release PRs
+              id: release-prs
+              env:
+                  GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  set -euo pipefail
+                  branches=$(gh pr list --base "${{ github.event.repository.default_branch }}" --state open --limit 100 --json headRefName,headRepositoryOwner |
+                    jq -r --arg owner "$GITHUB_REPOSITORY_OWNER" '[.[] | select(.headRepositoryOwner.login == $owner) | .headRefName | select(startswith("release/v"))] | join(" ")')
+                  echo "branches=$branches" >> "$GITHUB_OUTPUT"
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              if: steps.release-prs.outputs.branches != ''
+              with:
+                  fetch-depth: 0
+            - uses: ./.github/actions/setup
+              if: steps.release-prs.outputs.branches != ''
+              with:
+                  install: 'false'
+            - name: Sync upm.lock on release PR branches
+              if: steps.release-prs.outputs.branches != ''
+              env:
+                  RELEASE_BRANCHES: ${{ steps.release-prs.outputs.branches }}
+                  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+              run: |
+                  set -euo pipefail
+                  git config user.name 'github-actions[bot]'
+                  git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+                  git fetch origin "$DEFAULT_BRANCH"
+                  for branch in $RELEASE_BRANCHES; do
+                    git fetch origin "$branch"
+                    git checkout -B "$branch" "origin/$branch"
+                    upm lock --min-release-age 0
+                    git add upm.lock
+                    if ! git diff --cached --quiet; then
+                      git commit -m 'chore: sync upm.lock on release branch'
+                      git push origin "HEAD:refs/heads/$branch"
+                    fi
+                  done
 
     release:
         if: |
