@@ -1,3 +1,4 @@
+import { createDumpsClient, type IgdbDumpsClient } from './dumps.js'
 import { endpoints } from './endpoints.js'
 import {
     createMultiQuery,
@@ -35,14 +36,18 @@ export interface IgdbClient {
     ): IgdbMultiQuery<MultiQueryResult<Entries>>
     /** Manage IGDB webhooks (`register`, `list`, `get`, `delete`, `test`). */
     readonly webhooks: IgdbWebhooksClient
+    /** Access daily CSV Data Dumps (IGDB Data Partner exclusive). */
+    readonly dumps: IgdbDumpsClient
 }
 
 /** Create a zero-dependency IGDB client using a token or Twitch client secret. */
 export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
     const transport = createTransport(options)
     const webhooks = createWebhooksClient(transport)
+    const dumps = createDumpsClient(transport)
     return {
         webhooks,
+        dumps,
         query<E extends Endpoint>(endpoint: E): IgdbQuery<E> {
             if (typeof endpoint !== 'string' || !endpoints.includes(endpoint)) {
                 throw new TypeError('Unknown IGDB endpoint.')
