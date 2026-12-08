@@ -1,24 +1,12 @@
 // Browser-safe IGDB image URL helpers. Keep this module free of imports so it builds as a standalone bundle.
 
 const DEFAULT_IMAGE_BASE_URL = 'https://images.igdb.com/igdb/image/upload'
+const DEFAULT_HTTP_IMAGE_BASE_URL = 'http://images.igdb.com/igdb/image/upload'
 const IMAGE_ID_PATTERN = /^[A-Za-z0-9]{1,64}$/u
-const IMAGE_URL_PATTERN =
-    /^(?:https?:)?\/\/images\.igdb\.com\/igdb\/image\/upload\/t_[A-Za-z0-9_]+\/([A-Za-z0-9]{1,64})\.(?:jpe?g|png|webp)$/u
-const IMAGE_TAIL_PATTERN = /^\/t_[A-Za-z0-9_]+\/([A-Za-z0-9]{1,64})\.(?:jpe?g|png|webp)$/u
-
-const BASE_SIZES: ReadonlySet<string> = /* @__PURE__ */ new Set([
-    'cover_small',
-    'cover_big',
-    'screenshot_med',
-    'screenshot_big',
-    'screenshot_huge',
-    'logo_med',
-    'thumb',
-    'micro',
-    '720p',
-    '1080p',
-])
-const FORMATS: ReadonlySet<string> = /* @__PURE__ */ new Set(['jpg', 'png', 'webp'])
+const IMAGE_TAIL_PATTERN = /^\/t_[A-Za-z0-9_]+\/([A-Za-z0-9]{1,64})\.(?:jpe?g|png|webp)$/iu
+const SIZE_PATTERN =
+    /^(?:original|(?:cover_(?:small|big)|screenshot_(?:med|big|huge)|logo_med|thumb|micro|720p|1080p)(?:_2x)?)$/
+const FORMAT_PATTERN = /^(?:jpg|png|webp)$/
 
 /** IGDB image size presets that also have a `_2x` (retina) variant. */
 export type IgdbImageBaseSize =
@@ -47,15 +35,13 @@ export interface IgdbImageUrlOptions {
     readonly baseURL?: string | undefined
 }
 
-function isValidSize(size: unknown): boolean {
-    if (typeof size !== 'string') return false
-    return size === 'original' || BASE_SIZES.has(size.endsWith('_2x') ? size.slice(0, -3) : size)
-}
-
 function normalizeBaseURL(value: string | undefined): string {
     if (value === undefined) return DEFAULT_IMAGE_BASE_URL
     if (typeof value !== 'string' || !value.trim()) {
         throw new TypeError('baseURL must be a non-empty HTTP(S) URL string.')
+    }
+    if (value.includes('?') || value.includes('#')) {
+        throw new TypeError('baseURL must not include query parameters or a hash fragment.')
     }
     let parsed: URL
     try {
@@ -69,17 +55,35 @@ function normalizeBaseURL(value: string | undefined): string {
     if (parsed.search || parsed.hash) {
         throw new TypeError('baseURL must not include query parameters or a hash fragment.')
     }
-    return parsed.toString().replace(/\/+$/, '')
+    return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '')
 }
 
 function extractImageId(input: unknown, baseURL: string): string | undefined {
-    if (typeof input !== 'string') return undefined
+    if (typeof input !== 'string' || !input) return undefined
     if (IMAGE_ID_PATTERN.test(input)) return input
-    const standardMatch = IMAGE_URL_PATTERN.exec(input)
-    if (standardMatch) return standardMatch[1]
-    if (baseURL !== DEFAULT_IMAGE_BASE_URL && input.startsWith(baseURL)) {
-        const tailMatch = IMAGE_TAIL_PATTERN.exec(input.slice(baseURL.length))
-        if (tailMatch) return tailMatch[1]
+    if (input.includes('?') || input.includes('#') || input.includes('..') || input.includes('\\')) return undefined
+    const raw = input.startsWith('//') ? `https:${input}` : input
+    let parsed: URL
+    try {
+        parsed = new URL(raw)
+    } catch {
+        return undefined
+    }
+    if (
+        (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+        parsed.username ||
+        parsed.password ||
+        parsed.search ||
+        parsed.hash
+    ) {
+        return undefined
+    }
+    const normalized = `${parsed.origin}${parsed.pathname}`
+    for (const prefix of [DEFAULT_IMAGE_BASE_URL, DEFAULT_HTTP_IMAGE_BASE_URL, baseURL]) {
+        if (normalized.startsWith(prefix)) {
+            const match = IMAGE_TAIL_PATTERN.exec(normalized.slice(prefix.length))
+            if (match) return match[1]
+        }
     }
     return undefined
 }
@@ -111,11 +115,11 @@ export function igdbImageUrl(
     size: IgdbImageSize,
     options?: IgdbImageUrlOptions,
 ): string | undefined {
-    if (!isValidSize(size)) {
+    if (typeof size !== 'string' || !SIZE_PATTERN.test(size)) {
         throw new TypeError(`Unknown IGDB image size: ${size}.`)
     }
     const format = options?.format ?? 'jpg'
-    if (!FORMATS.has(format)) {
+    if (typeof format !== 'string' || !FORMAT_PATTERN.test(format)) {
         throw new TypeError(`Unknown IGDB image format: ${format}.`)
     }
     const baseURL = normalizeBaseURL(options?.baseURL)
