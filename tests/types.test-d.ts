@@ -5,7 +5,14 @@ import { createFields } from '../src/expressions.js'
 import {
     and,
     arrayContains,
+    arrayEquals,
+    arrayNotContains,
+    arrayNotOverlaps,
     arrayOverlaps,
+    contains,
+    endsWith,
+    ieq,
+    startsWith,
     createIgdbClient,
     createMemoryTokenCache,
     desc,
@@ -211,3 +218,16 @@ expectTypeOf<NonNullable<ExcludedRow['cover']>>().not.toHaveProperty('url')
 client.query('games').fields('*').exclude('*')
 // @ts-expect-error unknown field is rejected
 client.query('games').fields('*').exclude('nonexistent_field')
+
+client.query('games').where((g) => ieq(g.name, 'zelda'))
+client.query('games').where((g) => startsWith(g.name, 'Super', { caseSensitive: false }))
+client.query('games').where((g) => endsWith(g.name, 'World'))
+client.query('games').where((g) => contains(g.name, 'Mario'))
+client.query('games').where((g) => arrayEquals(g.platforms, [48]))
+client.query('games').where((g) => arrayNotContains(g.platforms, [6, 48]))
+client.query('games').where((g) => arrayNotOverlaps(g.themes, [42]))
+
+// @ts-expect-error string match helpers reject numeric fields
+client.query('games').where((g) => startsWith(g.rating, '80'))
+// @ts-expect-error arrayEquals rejects scalar fields
+client.query('games').where((g) => arrayEquals(g.id, [1]))

@@ -646,6 +646,77 @@ function compilePredicate(
                     return isScalar(normalized) && targetSet.has(normalized)
                 })
         }
+        case 'stringMatch': {
+            const path = compilePath(endpoint, ast.path, tables, indexes)
+            const needle = ast.caseSensitive ? ast.value : ast.value.toLowerCase()
+            return (record) =>
+                resolveLeaves(record, path).some((value) => {
+                    if (typeof value !== 'string') return false
+                    const candidate = ast.caseSensitive ? value : value.toLowerCase()
+                    switch (ast.mode) {
+                        case 'exact':
+                            return candidate === needle
+                        case 'prefix':
+                            return candidate.startsWith(needle)
+                        case 'postfix':
+                            return candidate.endsWith(needle)
+                        case 'infix':
+                            return candidate.includes(needle)
+                        default:
+                            return false
+                    }
+                })
+        }
+        case 'arrayEquals': {
+            const path = compilePath(endpoint, ast.path, tables, indexes)
+            const targetSet = new Set<Scalar>(ast.values)
+            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
+            return (record) => {
+                const leaves = resolveLeaves(record, path)
+                if (leaves.length === 0) return false
+                const actualSet = new Set<Scalar>()
+                for (const value of leaves) {
+                    const normalized = normalizeLeaf(value, hasNumericTarget)
+                    if (!isScalar(normalized) || !targetSet.has(normalized)) return false
+                    actualSet.add(normalized)
+                }
+                return actualSet.size === targetSet.size
+            }
+        }
+        case 'arrayNotContains': {
+            const path = compilePath(endpoint, ast.path, tables, indexes)
+            const targetSet = new Set<Scalar>(ast.values)
+            const requiredCount = targetSet.size
+            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
+            return (record) => {
+                const leaves = resolveLeaves(record, path)
+                if (leaves.length === 0) return false
+                const matched = new Set<Scalar>()
+                for (const value of leaves) {
+                    const normalized = normalizeLeaf(value, hasNumericTarget)
+                    if (isScalar(normalized) && targetSet.has(normalized)) {
+                        matched.add(normalized)
+                        if (matched.size === requiredCount) return false
+                    }
+                }
+                return true
+            }
+        }
+        case 'arrayNotOverlaps': {
+            const path = compilePath(endpoint, ast.path, tables, indexes)
+            const targetSet = new Set<Scalar>(ast.values)
+            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
+            return (record) => {
+                const leaves = resolveLeaves(record, path)
+                return (
+                    leaves.length > 0 &&
+                    leaves.every((value) => {
+                        const normalized = normalizeLeaf(value, hasNumericTarget)
+                        return !isScalar(normalized) || !targetSet.has(normalized)
+                    })
+                )
+            }
+        }
         default:
             return () => false
     }

@@ -4,12 +4,18 @@ export { IgdbError, type IgdbErrorCode, type IgdbErrorPhase } from './errors.js'
 export {
     and,
     arrayContains,
+    arrayEquals,
+    arrayNotContains,
+    arrayNotOverlaps,
     arrayOverlaps,
     asc,
+    contains,
     desc,
+    endsWith,
     eq,
     gt,
     gte,
+    ieq,
     inArray,
     isNotNull,
     isNull,
@@ -18,9 +24,11 @@ export {
     ne,
     notInArray,
     or,
+    startsWith,
     type FieldRef,
     type OrderExpr,
     type Predicate,
+    type StringMatchOptions,
 } from './expressions.js'
 export type { IgdbQuery } from './query.js'
 export type * from './schema.js'

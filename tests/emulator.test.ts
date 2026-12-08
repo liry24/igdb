@@ -10,7 +10,14 @@ import {
 import {
     and,
     arrayContains,
+    arrayEquals,
+    arrayNotContains,
+    arrayNotOverlaps,
     arrayOverlaps,
+    contains,
+    endsWith,
+    ieq,
+    startsWith,
     asc,
     createIgdbClient,
     desc,
@@ -456,5 +463,40 @@ describe('IGDB emulator', () => {
 
         const nested = await igdb.query('games').fields('name', 'cover.*').exclude('cover.url', 'id')
         expect(nested).toEqual([{ name: 'Alpha', cover: { id: 10, image_id: 'co1' } }])
+    })
+
+    it('evaluates string match helpers and array set/negation operators', async () => {
+        const igdb = createIgdbClient({
+            emulator: createIgdbEmulator({
+                mode: 'replace',
+                data: {
+                    games: [
+                        { id: 1, name: 'Super Mario World', platforms: [6, 48], themes: [1] },
+                        { id: 2, name: 'Elden Ring', platforms: [48], themes: [17, 42] },
+                        { id: 3, name: 'super metroid', platforms: [130], themes: [18] },
+                    ],
+                },
+            }),
+        })
+        expect((await igdb.query('games').where((g) => ieq(g.name, 'elden ring'))).map((r) => r.id)).toEqual([2])
+        expect((await igdb.query('games').where((g) => startsWith(g.name, 'Super'))).map((r) => r.id)).toEqual([1])
+        expect(
+            (await igdb.query('games').where((g) => startsWith(g.name, 'super', { caseSensitive: false }))).map(
+                (r) => r.id,
+            ),
+        ).toEqual([1, 3])
+        expect((await igdb.query('games').where((g) => endsWith(g.name, 'World'))).map((r) => r.id)).toEqual([1])
+        expect(
+            (await igdb.query('games').where((g) => contains(g.name, 'ring', { caseSensitive: false }))).map(
+                (r) => r.id,
+            ),
+        ).toEqual([2])
+        expect((await igdb.query('games').where((g) => arrayEquals(g.platforms, [48]))).map((r) => r.id)).toEqual([2])
+        expect(
+            (await igdb.query('games').where((g) => arrayNotContains(g.platforms, [6, 48]))).map((r) => r.id),
+        ).toEqual([2, 3])
+        expect((await igdb.query('games').where((g) => arrayNotOverlaps(g.themes, [42]))).map((r) => r.id)).toEqual([
+            1, 3,
+        ])
     })
 })
