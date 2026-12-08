@@ -597,7 +597,7 @@ describe('useIgdb()', () => {
         const timeoutClient = useIgdb({
             clientId: 'cid',
             accessToken: 'tok',
-            timeoutMs: 25,
+            timeout: 25,
             fetch: (_url, init) =>
                 new Promise<Response>((_resolve, reject) => {
                     init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
@@ -619,7 +619,7 @@ describe('useIgdb()', () => {
     })
 
     it('still throws programming errors synchronously and rejects invalid options', () => {
-        expect(() => useIgdb({ timeoutMs: 0 })).toThrow(TypeError)
+        expect(() => useIgdb({ timeout: 0 })).toThrow(TypeError)
         expect(() => useIgdb({ accessToken: 'a', clientSecret: 'b' })).toThrow(TypeError)
         expect(() => useIgdb({ accessToken: 'a', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
         expect(() => useIgdb({ kv: 'cache', tokenCache: createMemoryTokenCache() })).toThrow(TypeError)
