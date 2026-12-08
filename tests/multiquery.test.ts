@@ -124,4 +124,12 @@ describe('client.multiquery()', () => {
             games: [{ id: 1, name: 'Alpha' }],
         })
     })
+
+    it('rejects empty, syntax-breaking, and prototype-polluting multiquery keys', () => {
+        const igdb = createIgdbClient({ clientId: 'id', accessToken: 'token' })
+        expect(() => igdb.multiquery((q) => ({ '': q('games') }))).toThrow(TypeError)
+        expect(() => igdb.multiquery((q) => ({ ['__proto__']: q('games') }))).toThrow(TypeError)
+        expect(() => igdb.multiquery((q) => ({ 'a}; query games "b': q('games') }))).toThrow(TypeError)
+        expect(() => igdb.multiquery((q) => ({ s: q('search').count() }))).toThrow(TypeError)
+    })
 })

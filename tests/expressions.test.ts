@@ -192,4 +192,11 @@ describe('typed APICalypse expressions', () => {
         expect(() => arrayNotContains(games.platforms, [])).toThrow(RangeError)
         expect(() => arrayNotOverlaps(games.themes, [])).toThrow(RangeError)
     })
+
+    it('rejects control characters, empty wildcard strings, and scientific notation scalars', () => {
+        expect(() => serializePredicate(eq(games.name, 'bad\u0000str'), 'games')).toThrow(TypeError)
+        expect(() => serializePredicate(contains(games.name, ''), 'games')).toThrow(RangeError)
+        expect(() => serializePredicate(gt(games.rating, 1e-7), 'games')).toThrow(RangeError)
+        expect(JSON.stringify(games)).toBe('{}')
+    })
 })
