@@ -223,7 +223,7 @@ Pass `{ data, mode: 'merge' | 'replace', aliases, delayMs, onQuery }` to customi
 
 ### ViteHub (`@liry24/igdb/vitehub`)
 
-Integrates with `vite-hub` (`>=0.7.0`) for `SecretEnv`, `vite-hub/kv` token caching, emulator fallback, `.cache()`, and `[error, data]` `Result` tuples:
+Integrates with `vite-hub` (`>=0.10.0`) for `SecretEnv`, `vite-hub/kv` token caching, emulator fallback, `.cache()`, and `[error, data]` `Result` tuples:
 
 ```ts
 // vite.config.ts or nuxt.config.ts
