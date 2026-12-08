@@ -523,4 +523,48 @@ describe('IGDB emulator', () => {
                 .count(),
         ).toBe(2)
     })
+
+    it('distinguishes empty arrays from missing/null fields for negated array operators and omits null in projection', async () => {
+        const contexts: IgdbEmulatorQueryContext[] = []
+        const igdb = createIgdbClient({
+            emulator: createIgdbEmulator({
+                mode: 'replace',
+                aliases: { 1: ['secret-game-alias'] },
+                onQuery: (ctx) => {
+                    contexts.push(ctx)
+                },
+                data: {
+                    games: [
+                        { id: 1, name: 'EmptyPlatforms', platforms: [], summary: null as unknown as string },
+                        { id: 2, name: 'MissingPlatforms' },
+                        { id: 3, name: 'HasPlatforms', platforms: [6, 48] },
+                    ],
+                    platforms: [{ id: 1, name: 'PC' }],
+                },
+            }),
+        })
+
+        expect(
+            (await igdb.query('games').where((g) => arrayNotContains(g.platforms, [6, 48]))).map((g) => g.id),
+        ).toEqual([1])
+        expect((await igdb.query('games').where((g) => arrayNotOverlaps(g.platforms, [6]))).map((g) => g.id)).toEqual([
+            1,
+        ])
+
+        // Null fields omitted during projection
+        const projected = await igdb
+            .query('games')
+            .fields('name', 'summary')
+            .where((g) => eq(g.id, 1))
+        expect(projected).toEqual([{ id: 1, name: 'EmptyPlatforms' }])
+
+        // Game aliases must not leak into non-games endpoints
+        expect(await igdb.query('platforms').search('secret-game-alias')).toEqual([])
+
+        // onQuery receives accurate mode and endpoint for count and multiquery
+        await igdb.query('games').count()
+        await igdb.multiquery((q) => ({ total: q('games').count() }))
+        expect(contexts.at(-2)).toMatchObject({ endpoint: 'games/count', mode: 'count' })
+        expect(contexts.at(-1)).toMatchObject({ endpoint: 'multiquery', mode: 'multiquery' })
+    })
 })

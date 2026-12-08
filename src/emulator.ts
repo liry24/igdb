@@ -11,7 +11,8 @@ export type EmulatorDataset = Partial<{
 }>
 
 export interface IgdbEmulatorQueryContext {
-    readonly endpoint: Endpoint
+    readonly endpoint: Endpoint | 'multiquery' | `${Endpoint}/count`
+    readonly mode: 'query' | 'count' | 'multiquery'
     readonly query: string
     readonly options?: RequestOptions
 }
@@ -203,90 +204,39 @@ export const defaultEmulatorAliases: Readonly<Record<number, readonly string[]>>
 })
 
 const FIELD_RELATION_TARGETS: Readonly<Record<string, Endpoint>> = {
-    age_ratings: 'age_ratings',
-    alternative_names: 'alternative_names',
-    artwork_type: 'artwork_types',
-    artworks: 'artworks',
+    as_child_relations: 'collection_relations',
+    as_parent_relations: 'collection_relations',
     bundles: 'games',
-    character: 'characters',
-    character_gender: 'character_genders',
-    character_species: 'character_species',
-    collection: 'collections',
-    collections: 'collections',
-    company: 'companies',
-    company_logo: 'company_logos',
-    company_size: 'company_sizes',
-    company_status: 'company_statuses',
-    company_type: 'company_types',
+    child_collection: 'collections',
     content_descriptions: 'age_rating_content_descriptions',
-    cover: 'covers',
-    date_format: 'date_formats',
     developed: 'games',
     dlcs: 'games',
-    event_logo: 'event_logos',
-    event_networks: 'event_networks',
     expanded_games: 'games',
     expansions: 'games',
-    external_game_source: 'external_game_sources',
-    external_games: 'external_games',
     forks: 'games',
-    franchise: 'franchises',
-    franchises: 'franchises',
-    game: 'games',
-    game_engine: 'game_engines',
-    game_engines: 'game_engines',
-    game_localizations: 'game_localizations',
-    game_modes: 'game_modes',
-    game_status: 'game_statuses',
-    game_type: 'game_types',
-    games: 'games',
-    genres: 'genres',
-    image_type: 'image_types',
-    involved_companies: 'involved_companies',
-    keywords: 'keywords',
-    language: 'languages',
-    language_support_type: 'language_support_types',
-    language_supports: 'language_supports',
-    logo: 'logos',
     mug_shot: 'character_mug_shots',
-    multiplayer_modes: 'multiplayer_modes',
-    network_type: 'network_types',
     organization: 'age_rating_organizations',
     parent: 'companies',
+    parent_collection: 'collections',
     parent_game: 'games',
-    platform: 'platforms',
-    platform_family: 'platform_families',
-    platform_logo: 'platform_logos',
-    platform_type: 'platform_types',
-    platform_version: 'platform_versions',
-    platforms: 'platforms',
-    player_perspectives: 'player_perspectives',
     ports: 'games',
     published: 'games',
     rating_category: 'age_rating_categories',
     rating_content_descriptions: 'age_rating_content_descriptions_v2',
-    region: 'regions',
-    release_date_region: 'release_date_regions',
-    release_dates: 'release_dates',
     remakes: 'games',
     remasters: 'games',
-    screenshots: 'screenshots',
     similar_games: 'games',
     standalone_expansions: 'games',
     status: 'release_date_statuses',
-    theme: 'themes',
-    themes: 'themes',
     version_parent: 'games',
     versions: 'platform_versions',
     videos: 'game_videos',
-    websites: 'websites',
 }
 
 const CONTEXT_RELATION_TARGETS: Readonly<Record<string, Readonly<Record<string, Endpoint>>>> = {
     companies: { logo: 'company_logos', status: 'company_statuses' },
     company_websites: { type: 'website_types' },
-    events: { event_logo: 'event_logos', games: 'games' },
-    game_engines: { companies: 'companies', logo: 'game_engine_logos', platforms: 'platforms' },
+    game_engines: { logo: 'game_engine_logos' },
     platform_websites: { type: 'website_types' },
     reports: { type: 'report_types' },
     websites: { type: 'website_types' },
@@ -297,12 +247,11 @@ function resolveRelationEndpoint(
     field: string,
     tables: ReadonlyMap<string, readonly EntityRecord[]>,
 ): string | undefined {
-    const contextual = CONTEXT_RELATION_TARGETS[currentEndpoint]?.[field]
-    if (contextual) return contextual
-    const direct = FIELD_RELATION_TARGETS[field]
-    if (direct) return direct
+    const target = CONTEXT_RELATION_TARGETS[currentEndpoint]?.[field] ?? FIELD_RELATION_TARGETS[field]
+    if (target) return target
     if (tables.has(field)) return field
     if (tables.has(`${field}s`)) return `${field}s`
+    if (tables.has(`${field}es`)) return `${field}es`
     if (field.endsWith('y') && tables.has(`${field.slice(0, -1)}ies`)) return `${field.slice(0, -1)}ies`
     return undefined
 }
@@ -472,6 +421,11 @@ function isScalar(value: unknown): value is Scalar {
     return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
 }
 
+function hasPresentField(record: EntityRecord, path: CompiledPath): boolean {
+    const values = resolveCompiledPathValues(record, path)
+    return values.some((value) => value !== undefined && value !== null)
+}
+
 function compilePredicate(
     endpoint: string,
     ast: PredicateAst,
@@ -483,110 +437,67 @@ function compilePredicate(
             const result = ast.value
             return () => result
         }
-        case 'and': {
-            const children = ast.children.map((child) => compilePredicate(endpoint, child, tables, indexes))
-            return (record) => {
-                for (const fn of children) {
-                    if (!fn(record)) return false
-                }
-                return true
-            }
-        }
+        case 'and':
         case 'or': {
+            const isAnd = ast.kind === 'and'
             const children = ast.children.map((child) => compilePredicate(endpoint, child, tables, indexes))
             return (record) => {
                 for (const fn of children) {
-                    if (fn(record)) return true
+                    const matched = fn(record)
+                    if (isAnd ? !matched : matched) return !isAnd
                 }
-                return false
+                return isAnd
             }
         }
-        case 'isNull': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            if (path.singleSegment !== undefined) {
-                const segment = path.singleSegment
-                return (record) => {
-                    const value: unknown = record[segment]
-                    return value === undefined || value === null
-                }
-            }
-            return (record) => {
-                const values = resolveCompiledPathValues(record, path)
-                return values.every((value) => value === undefined || value === null)
-            }
-        }
+        case 'isNull':
         case 'isNotNull': {
+            const wantNull = ast.kind === 'isNull'
             const path = compilePath(endpoint, ast.path, tables, indexes)
             if (path.singleSegment !== undefined) {
                 const segment = path.singleSegment
                 return (record) => {
-                    const value: unknown = record[segment]
-                    return value !== undefined && value !== null
+                    const isEmpty = record[segment] === undefined || record[segment] === null
+                    return wantNull ? isEmpty : !isEmpty
                 }
             }
             return (record) => {
-                const values = resolveCompiledPathValues(record, path)
-                return values.some((value) => value !== undefined && value !== null)
+                const present = hasPresentField(record, path)
+                return wantNull ? !present : present
             }
         }
         case 'compare': {
             const path = compilePath(endpoint, ast.path, tables, indexes)
             const target = ast.value
             const allowNumericId = typeof target === 'number'
-            switch (ast.op) {
-                case '=':
-                    return (record) =>
-                        resolveLeaves(record, path).some((value) => normalizeLeaf(value, allowNumericId) === target)
-                case '!=':
-                    return (record) => {
-                        const leaves = resolveLeaves(record, path)
-                        return (
-                            leaves.length > 0 &&
-                            leaves.every(
-                                (value) =>
-                                    value !== undefined &&
-                                    value !== null &&
-                                    normalizeLeaf(value, allowNumericId) !== target,
-                            )
-                        )
-                    }
-                case '>': {
-                    if (typeof target !== 'number') return () => false
-                    return (record) =>
-                        resolveLeaves(record, path).some((value) => {
-                            const normalized = normalizeLeaf(value, true)
-                            return typeof normalized === 'number' && normalized > target
-                        })
-                }
-                case '>=': {
-                    if (typeof target !== 'number') return () => false
-                    return (record) =>
-                        resolveLeaves(record, path).some((value) => {
-                            const normalized = normalizeLeaf(value, true)
-                            return typeof normalized === 'number' && normalized >= target
-                        })
-                }
-                case '<': {
-                    if (typeof target !== 'number') return () => false
-                    return (record) =>
-                        resolveLeaves(record, path).some((value) => {
-                            const normalized = normalizeLeaf(value, true)
-                            return typeof normalized === 'number' && normalized < target
-                        })
-                }
-                case '<=': {
-                    if (typeof target !== 'number') return () => false
-                    return (record) =>
-                        resolveLeaves(record, path).some((value) => {
-                            const normalized = normalizeLeaf(value, true)
-                            return typeof normalized === 'number' && normalized <= target
-                        })
-                }
-                default:
-                    return () => false
+            if (ast.op === '=') {
+                return (record) =>
+                    resolveLeaves(record, path).some((value) => normalizeLeaf(value, allowNumericId) === target)
             }
+            if (ast.op === '!=') {
+                return (record) => {
+                    const leaves = resolveLeaves(record, path)
+                    return (
+                        leaves.length > 0 &&
+                        leaves.every(
+                            (value) =>
+                                value !== undefined &&
+                                value !== null &&
+                                normalizeLeaf(value, allowNumericId) !== target,
+                        )
+                    )
+                }
+            }
+            if (typeof target !== 'number') return () => false
+            const op = ast.op
+            return (record) =>
+                resolveLeaves(record, path).some((value) => {
+                    const n = normalizeLeaf(value, true)
+                    if (typeof n !== 'number') return false
+                    return op === '>' ? n > target : op === '>=' ? n >= target : op === '<' ? n < target : n <= target
+                })
         }
-        case 'in': {
+        case 'in':
+        case 'arrayOverlaps': {
             const path = compilePath(endpoint, ast.path, tables, indexes)
             const targetSet = new Set<Scalar>(ast.values)
             const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
@@ -612,60 +523,39 @@ function compilePredicate(
                 )
             }
         }
-        case 'arrayContains': {
+        case 'arrayContains':
+        case 'arrayNotContains': {
+            const negate = ast.kind === 'arrayNotContains'
             const path = compilePath(endpoint, ast.path, tables, indexes)
             const targetSet = new Set<Scalar>(ast.values)
             const requiredCount = targetSet.size
             const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
-            if (requiredCount === 1) {
-                const single = ast.values[0]!
-                return (record) =>
-                    resolveLeaves(record, path).some((value) => normalizeLeaf(value, hasNumericTarget) === single)
-            }
             return (record) => {
+                if (negate && !hasPresentField(record, path)) return false
                 const leaves = resolveLeaves(record, path)
-                if (leaves.length < requiredCount) return false
+                if (leaves.length < requiredCount) return negate
                 const matched = new Set<Scalar>()
                 for (const value of leaves) {
                     const normalized = normalizeLeaf(value, hasNumericTarget)
                     if (isScalar(normalized) && targetSet.has(normalized)) {
                         matched.add(normalized)
-                        if (matched.size === requiredCount) return true
+                        if (matched.size === requiredCount) return !negate
                     }
                 }
-                return false
+                return negate
             }
         }
-        case 'arrayOverlaps': {
+        case 'arrayNotOverlaps': {
             const path = compilePath(endpoint, ast.path, tables, indexes)
             const targetSet = new Set<Scalar>(ast.values)
             const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
-            return (record) =>
-                resolveLeaves(record, path).some((value) => {
+            return (record) => {
+                if (!hasPresentField(record, path)) return false
+                return resolveLeaves(record, path).every((value) => {
                     const normalized = normalizeLeaf(value, hasNumericTarget)
-                    return isScalar(normalized) && targetSet.has(normalized)
+                    return !isScalar(normalized) || !targetSet.has(normalized)
                 })
-        }
-        case 'stringMatch': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const needle = ast.caseSensitive ? ast.value : ast.value.toLowerCase()
-            return (record) =>
-                resolveLeaves(record, path).some((value) => {
-                    if (typeof value !== 'string') return false
-                    const candidate = ast.caseSensitive ? value : value.toLowerCase()
-                    switch (ast.mode) {
-                        case 'exact':
-                            return candidate === needle
-                        case 'prefix':
-                            return candidate.startsWith(needle)
-                        case 'postfix':
-                            return candidate.endsWith(needle)
-                        case 'infix':
-                            return candidate.includes(needle)
-                        default:
-                            return false
-                    }
-                })
+            }
         }
         case 'arrayEquals': {
             const path = compilePath(endpoint, ast.path, tables, indexes)
@@ -683,39 +573,21 @@ function compilePredicate(
                 return actualSet.size === targetSet.size
             }
         }
-        case 'arrayNotContains': {
+        case 'stringMatch': {
             const path = compilePath(endpoint, ast.path, tables, indexes)
-            const targetSet = new Set<Scalar>(ast.values)
-            const requiredCount = targetSet.size
-            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
-            return (record) => {
-                const leaves = resolveLeaves(record, path)
-                if (leaves.length === 0) return false
-                const matched = new Set<Scalar>()
-                for (const value of leaves) {
-                    const normalized = normalizeLeaf(value, hasNumericTarget)
-                    if (isScalar(normalized) && targetSet.has(normalized)) {
-                        matched.add(normalized)
-                        if (matched.size === requiredCount) return false
-                    }
-                }
-                return true
-            }
-        }
-        case 'arrayNotOverlaps': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const targetSet = new Set<Scalar>(ast.values)
-            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
-            return (record) => {
-                const leaves = resolveLeaves(record, path)
-                return (
-                    leaves.length > 0 &&
-                    leaves.every((value) => {
-                        const normalized = normalizeLeaf(value, hasNumericTarget)
-                        return !isScalar(normalized) || !targetSet.has(normalized)
-                    })
-                )
-            }
+            const needle = ast.caseSensitive ? ast.value : ast.value.toLowerCase()
+            return (record) =>
+                resolveLeaves(record, path).some((value) => {
+                    if (typeof value !== 'string') return false
+                    const candidate = ast.caseSensitive ? value : value.toLowerCase()
+                    return ast.mode === 'exact'
+                        ? candidate === needle
+                        : ast.mode === 'prefix'
+                          ? candidate.startsWith(needle)
+                          : ast.mode === 'postfix'
+                            ? candidate.endsWith(needle)
+                            : candidate.includes(needle)
+                })
         }
         default:
             return () => false
@@ -744,7 +616,7 @@ function searchScore(candidate: string, needle: string): number {
 function filterAndRankBySearch(
     rows: readonly EntityRecord[],
     searchText: string,
-    aliases: ReadonlyMap<number, readonly string[]>,
+    aliases: ReadonlyMap<number, readonly string[]> | undefined,
 ): EntityRecord[] {
     const needle = searchText.trim().toLowerCase()
     if (needle.length === 0) return []
@@ -765,7 +637,7 @@ function filterAndRankBySearch(
         }
         const id = typeof record.id === 'number' ? record.id : 0
         if (best > 0) {
-            const recordAliases = aliases.get(id)
+            const recordAliases = aliases?.get(id)
             if (recordAliases) {
                 for (const alias of recordAliases) {
                     const score = searchScore(alias, needle)
@@ -940,7 +812,7 @@ function projectEntity(record: EntityRecord, node: ProjectionNode): EntityRecord
     }
     if (node.wildcard) {
         for (const [key, value] of Object.entries(record)) {
-            if (value === undefined) continue
+            if (value === undefined || value === null) continue
             const child = node.children.get(key)
             if (child && (child.wildcard || child.children.size > 0)) continue
             out[key] = collapseUnexpandedValue(value)
@@ -948,7 +820,7 @@ function projectEntity(record: EntityRecord, node: ProjectionNode): EntityRecord
     }
     for (const [key, child] of node.children) {
         const raw: unknown = record[key]
-        if (raw === undefined) continue
+        if (raw === undefined || raw === null) continue
         const expand = child.wildcard || child.children.size > 0
         if (!expand) {
             out[key] = collapseUnexpandedValue(raw)
@@ -1014,19 +886,25 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
     const { tables, indexes } = buildTables(options.data, mode)
     const aliases = buildAliases(options.aliases, mode)
 
+    const filterRows = (source: readonly EntityRecord[], subPlan: QueryPlan): readonly EntityRecord[] => {
+        let rows: readonly EntityRecord[] = source
+        if (subPlan.search !== undefined) {
+            rows = filterAndRankBySearch(rows, subPlan.search, subPlan.endpoint === 'games' ? aliases : undefined)
+        }
+        if (subPlan.where !== undefined) {
+            const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables, indexes)
+            rows = rows.filter(matches)
+        }
+        return rows
+    }
+
     const evaluatePlan = (subPlan: QueryPlan): unknown => {
+        if (subPlan.search !== undefined && subPlan.orderBy !== undefined) {
+            throw new TypeError('IGDB does not allow combining search() with orderBy().')
+        }
         const source = tables.get(subPlan.endpoint)
         if (subPlan.mode === 'count') {
-            if (!source || source.length === 0) return { count: 0 }
-            let rows: readonly EntityRecord[] = source
-            if (subPlan.search !== undefined) {
-                rows = filterAndRankBySearch(rows, subPlan.search, aliases)
-            }
-            if (subPlan.where !== undefined) {
-                const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables, indexes)
-                rows = rows.filter(matches)
-            }
-            return { count: rows.length }
+            return { count: !source || source.length === 0 ? 0 : filterRows(source, subPlan).length }
         }
         const offset = subPlan.offset ?? 0
         const limit = subPlan.limit ?? 10
@@ -1053,14 +931,7 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
                 page = collected
             }
         } else {
-            let rows: readonly EntityRecord[] = source
-            if (subPlan.search !== undefined) {
-                rows = filterAndRankBySearch(rows, subPlan.search, aliases)
-            }
-            if (subPlan.where !== undefined) {
-                const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables, indexes)
-                rows = rows.filter(matches)
-            }
+            let rows = filterRows(source, subPlan)
             if (subPlan.orderBy !== undefined) {
                 rows = sortRows(rows, subPlan.endpoint, subPlan.orderBy, tables, indexes)
             }
@@ -1086,10 +957,17 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
         }
         if (signal.aborted) return []
         if (onQuery) {
+            const queryMode = plan.mode ?? 'query'
+            const endpoint: IgdbEmulatorQueryContext['endpoint'] =
+                queryMode === 'multiquery'
+                    ? 'multiquery'
+                    : queryMode === 'count'
+                      ? `${plan.endpoint}/count`
+                      : plan.endpoint
             const context: IgdbEmulatorQueryContext =
                 requestOptions === undefined
-                    ? { endpoint: plan.endpoint, query }
-                    : { endpoint: plan.endpoint, query, options: requestOptions }
+                    ? { endpoint, mode: queryMode, query }
+                    : { endpoint, mode: queryMode, query, options: requestOptions }
             await onQuery(context)
         }
         if (signal.aborted) return []
