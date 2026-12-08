@@ -43,6 +43,10 @@
             "types": "./dist/images.d.ts",
             "default": "./dist/images.js"
         },
+        "./tags": {
+            "types": "./dist/tags.d.ts",
+            "default": "./dist/tags.js"
+        },
         "./testing": {
             "types": "./dist/testing.d.ts",
             "default": "./dist/testing.js"
