@@ -33,8 +33,7 @@ export interface DecodedIgdbTagNumber {
     readonly id: number
 }
 
-// oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Object.keys of frozen TAG_TYPES matches IgdbTagType in insertion order (0..4).
-const TYPES = /* @__PURE__ */ Object.keys(TAG_TYPES) as readonly IgdbTagType[]
+const TYPES = ['theme', 'genre', 'keyword', 'game', 'player_perspective'] as const
 
 /**
  * Encode an IGDB entity type and object ID into a 32-bit Tag Number (`(typeId << 28) | objectId`)
@@ -58,19 +57,19 @@ export function encodeTagNumber(type: IgdbTagType | IgdbTagTypeId, id: number): 
     let typeId: number | undefined
     if (typeof type === 'string') {
         typeId = Object.hasOwn(TAG_TYPES, type) ? TAG_TYPES[type] : undefined
-    } else if (typeof type === 'number' && Number.isInteger(type) && type >= 0 && type < TYPES.length) {
+    } else if (Number.isInteger(type) && type >= 0 && type < TYPES.length) {
         typeId = type
     }
     if (typeId === undefined) {
         throw new TypeError('Unknown IGDB tag type.')
     }
-    if (typeof id !== 'number' || !Number.isSafeInteger(id)) {
+    if (!Number.isSafeInteger(id)) {
         throw new TypeError('IGDB tag object id must be a safe integer.')
     }
     if (id < 0 || id > MAX_OBJECT_ID) {
         throw new RangeError(`IGDB tag object id must be between 0 and ${MAX_OBJECT_ID}.`)
     }
-    return ((typeId << 28) | id) >>> 0
+    return (typeId << 28) | id
 }
 
 /**
@@ -88,7 +87,7 @@ export function encodeTagNumber(type: IgdbTagType | IgdbTagTypeId, id: number): 
  * @see https://api-docs.igdb.com/#tag-numbers
  */
 export function decodeTagNumber(tagNumber: number): DecodedIgdbTagNumber {
-    if (typeof tagNumber !== 'number' || tagNumber >>> 0 !== tagNumber) {
+    if (tagNumber >>> 0 !== tagNumber) {
         throw new TypeError('tagNumber must be a non-negative 32-bit integer.')
     }
     const typeId = tagNumber >>> 28
