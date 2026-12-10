@@ -90,17 +90,17 @@
         "prepack": "npm run build"
     },
     "devDependencies": {
-        "@tanstack/oracles": "^0.0.1",
-        "@types/node": "^26.6.11",
-        "@vite-hub/kv": "^0.10.0",
+        "@tanstack/oracles": "^0.0.6",
+        "@types/node": "^26.6.12",
+        "@vite-hub/kv": "^0.11.0",
         "fast-check": "^4",
         "oxfmt": "^0.82.0",
         "oxlint": "^1.97.0",
         "taze": "^21.3.0",
-        "tsdown": "^0.23.9",
-        "tsrs": "7.1.0-rc.1",
+        "tsdown": "^0.23.10",
+        "tsrs": "7.1.0-rc.3",
         "vite": "^8.4.2",
-        "vite-hub": "^0.10.0",
+        "vite-hub": "^0.11.0",
         "vitest": "^5.1.2"
     },
     "peerDependencies": {
