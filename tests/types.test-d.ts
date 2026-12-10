@@ -1,7 +1,9 @@
 import { expectTypeOf } from 'vitest'
 
+import { createIgdbDumps } from '../src/dumps.js'
 import { createIgdbEmulator } from '../src/emulator.js'
 import { createFields } from '../src/expressions.js'
+import { igdbImageUrl } from '../src/images.js'
 import {
     and,
     arrayContains,
@@ -25,6 +27,8 @@ import {
     type Predicate,
     type QueryResult,
 } from '../src/index.js'
+import { encodeTagNumber } from '../src/tags.js'
+import { setIgdbEmulator } from '../src/testing.js'
 import type { ValidateFields } from '../src/types.js'
 
 declare const client: IgdbClient
@@ -243,3 +247,37 @@ type MqResult = Awaited<typeof mq>
 expectTypeOf<MqResult['total']>().toEqualTypeOf<number>()
 expectTypeOf<MqResult['items']>().toEqualTypeOf<{ id: number; name?: string }[]>()
 expectTypeOf<MqResult['reused']>().toEqualTypeOf<{ id: number; name?: string }[]>()
+
+// @ts-expect-error empty exclude() is invalid.
+client.query('games').exclude()
+// @ts-expect-error nested wildcard is invalid in exclude().
+client.query('games').exclude('cover.*')
+// @ts-expect-error null paginate options are rejected.
+client.query('games').paginate(null)
+
+// @ts-expect-error invalid rateLimit type.
+createIgdbClient({ clientId: 'id', accessToken: 'token', rateLimit: 'true' })
+// @ts-expect-error invalid null options.
+createIgdbClient(null)
+
+// @ts-expect-error A string is not an emulator.
+setIgdbEmulator('fixtures')
+// @ts-expect-error null is not an emulator.
+setIgdbEmulator(null)
+
+// @ts-expect-error invalid tag type string.
+encodeTagNumber('unknown', 1)
+
+// @ts-expect-error Unknown sizes are rejected at compile time.
+igdbImageUrl('co1wyy', 'huge')
+// @ts-expect-error original has no 2x variant.
+igdbImageUrl('co1wyy', 'original_2x')
+// @ts-expect-error Double _2x suffixes are rejected.
+igdbImageUrl('co1wyy', 'cover_big_2x_2x')
+// @ts-expect-error Unknown formats are rejected at compile time.
+igdbImageUrl('co1wyy', 'thumb', { format: 'gif' })
+// @ts-expect-error The t_ prefix is added by igdbImageUrl().
+igdbImageUrl(undefined, 't_thumb')
+
+// @ts-expect-error invalid endpoint name.
+void createIgdbDumps(client).get('not_an_endpoint')
