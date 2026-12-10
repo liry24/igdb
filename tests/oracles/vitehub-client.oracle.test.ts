@@ -401,7 +401,7 @@ const SOLE_RULES: Record<string, Partial<OptionsHistory>> = {
 }
 oracleProperty<OptionsHistory, readonly Entry[]>({
     id: 'vitehub/options',
-    owns: ['src/vitehub/client.ts'],
+    owns: ['src/vitehub/client.ts', 'src/vitehub/shared.ts'],
     law: {
         statement:
             'For every options object and entry point (useIgdbQuery(endpoint, options), useIgdbMultiquery(callback, options), useIgdbMode(options)), the call returns when no rule is broken and otherwise throws a TypeError: timeout a positive number up to 2147483647; at most one of accessToken and clientSecret; a tokenCache with get, set and delete, never beside accessToken or a kv other than false; kv a boolean, a store name, a KV handle or options; fetch a function; emulator a boolean, "fallback", an IgdbEmulator or its options; no `dev` option; baseURL, retry, retryDelay, retryStatusCodes and rateLimit as createIgdbClient() takes them; and for useIgdbMultiquery a callback that is a function.',

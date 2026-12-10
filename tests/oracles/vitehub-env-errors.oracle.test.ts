@@ -445,7 +445,7 @@ async function runConfig(history: ConfigHistory, observe: (checkpoint: string, v
                 : history.env === 'function without a group'
                   ? () => undefined
                   : history.env === 'array'
-                    ? [fields]
+                    ? Object.assign([] as unknown[], fields)
                     : undefined
     const options = {
         ...Object.fromEntries(
@@ -457,7 +457,7 @@ async function runConfig(history: ConfigHistory, observe: (checkpoint: string, v
         ...(env === undefined ? {} : { env }),
     }
     try {
-        const resolved = resolveIgdbConfiguration(options as never)
+        const resolved = resolveIgdbConfiguration(options)
         observe('configuration', resolved)
         observe('server env reads', serverEnv.reads)
     } catch (error) {
@@ -570,6 +570,17 @@ oracleProperty<ConfigHistory, readonly Entry[]>({
                     emulatorOption: true,
                     env: 'function',
                     group: { clientId: 'id', clientSecret: ABSENT, accessToken: 'token', emulator: 'true' },
+                    serverEnv: 'groups',
+                }),
+            },
+            {
+                name: 'array env ignored',
+                enters: [],
+                build: () => ({
+                    explicit: { clientId: ABSENT, clientSecret: ABSENT, accessToken: ABSENT },
+                    emulatorOption: ABSENT,
+                    env: 'array',
+                    group: { clientId: 'id', clientSecret: 'secret', accessToken: ABSENT, emulator: true },
                     serverEnv: 'groups',
                 }),
             },

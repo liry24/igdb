@@ -78,7 +78,7 @@ jobs:
                   owned=$(printf '%s\n' "$OWNED_SOURCES" | sed '/^$/d')
                   if [ "$EVENT" = pull_request ]; then
                       # Only the owned sources this pull request changes, one gap check each.
-                      selected=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- 'src/**/*.ts' | grep -Fx -f <(printf '%s\n' "$owned") || true)
+                      selected=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA" -- 'src/' | grep -Fx -f <(printf '%s\n' "$owned") || true)
                   elif [ -n "$INPUT_SOURCE" ]; then
                       selected=$(printf '%s\n' "$INPUT_SOURCE" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//;/^$/d')
                   else
