@@ -39,10 +39,8 @@ interface PredicateEntry<E extends Endpoint = Endpoint> {
     readonly ast: PredicateAst
 }
 
-interface OrderEntry<E extends Endpoint = Endpoint> {
-    readonly endpoint: E
-    readonly text: string
-    readonly ast: OrderAst
+interface OrderEntry extends CompiledOrder {
+    readonly endpoint: Endpoint
 }
 
 /** @internal */
@@ -60,18 +58,17 @@ export interface CompiledOrder {
 const references: WeakMap<object, Reference> = /* @__PURE__ */ new WeakMap()
 const predicates: WeakMap<object, PredicateEntry> = /* @__PURE__ */ new WeakMap()
 const orders: WeakMap<object, OrderEntry> = /* @__PURE__ */ new WeakMap()
+// What compileOrder reads for a value the registry does not hold: an entry of no endpoint, refused like a foreign one.
+const NO_ORDER: Partial<OrderEntry> = {}
 const fieldRootCache: Map<Endpoint, object> = /* @__PURE__ */ new Map()
 const FROZEN_EMPTY: Readonly<Record<string, never>> = /* @__PURE__ */ Object.freeze({})
 const MAX_CACHED_CHILDREN = 256
 const MAX_CACHED_DEPTH = 6
 const fieldNamePattern: RegExp = /^[a-z][a-z0-9_]*$/
 
-function isObject(value: unknown): value is object {
-    return typeof value === 'object' && value !== null
-}
-
 function getReference<E extends Endpoint>(value: FieldRef<E, unknown, boolean>): Reference<E> {
-    const reference = isObject(value) ? references.get(value) : undefined
+    // A WeakMap answers undefined for every value it does not hold, primitives included.
+    const reference = references.get(value)
     if (!reference || reference.path.length === 0) {
         typeError('Expected an IGDB field reference.')
     }
@@ -80,17 +77,10 @@ function getReference<E extends Endpoint>(value: FieldRef<E, unknown, boolean>):
 }
 
 function getPredicateEntry<E extends Endpoint>(value: Predicate<E>): PredicateEntry<E> {
-    const entry = isObject(value) ? predicates.get(value) : undefined
+    const entry = predicates.get(value)
     if (!entry) typeError('Expected an IGDB expression.')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only predicate factories can add entries to this registry.
     return entry as PredicateEntry<E>
-}
-
-function getOrderEntry<E extends Endpoint>(value: OrderExpr<E>): OrderEntry<E> {
-    const entry = isObject(value) ? orders.get(value) : undefined
-    if (!entry) typeError('Expected an IGDB expression.')
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only order factories can add entries to this registry.
-    return entry as OrderEntry<E>
 }
 
 const RESERVED_FIELD_PROPS: ReadonlySet<string> = /* @__PURE__ */ new Set([
@@ -139,42 +129,40 @@ export function createFields<E extends Endpoint>(endpoint: E): EndpointFields<E>
     return root as EndpointFields<E>
 }
 
-function hasDisallowedControlOrSurrogate(value: string): boolean {
-    for (let i = 0; i < value.length; i++) {
-        const code = value.charCodeAt(i)
-        if ((code <= 0x1f && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) return true
-        if (code >= 0xd800 && code <= 0xdbff) {
-            const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
-            if (next < 0xdc00 || next > 0xdfff) return true
-            i++
-        } else if (code >= 0xdc00 && code <= 0xdfff) {
-            return true
-        }
-    }
-    return false
-}
-
 /** @internal The shared serializer for APICalypse string values. */
 export function escapeString(value: string): string {
     if (typeof value !== 'string') typeError('Expected a string.')
-    if (hasDisallowedControlOrSurrogate(value)) {
-        typeError('IGDB string values must not contain control characters or unpaired surrogates.')
+    // A string iterates by code point, so a one-unit surrogate is an unpaired one.
+    for (const char of value) {
+        const code = char.charCodeAt(0)
+        if (
+            code < 0x20
+                ? code !== 0x09 && code !== 0x0a && code !== 0x0d
+                : code === 0x7f || (char.length === 1 && code >= 0xd800 && code <= 0xdfff)
+        ) {
+            typeError('IGDB string values must not contain control characters or unpaired surrogates.')
+        }
     }
     return JSON.stringify(value)
 }
 
 function validateScalar(value: unknown): Scalar {
-    if (typeof value === 'string') return value
-    if (typeof value === 'boolean') return value
-    if (typeof value === 'number' && Number.isFinite(value)) return value
-    return typeError('IGDB values must be strings, booleans, or finite numbers.')
+    if (
+        typeof value !== 'string' &&
+        typeof value !== 'boolean' &&
+        !(typeof value === 'number' && Number.isFinite(value))
+    ) {
+        typeError('IGDB values must be strings, booleans, or finite numbers.')
+    }
+    return value
 }
 
 function formatScalar(value: Scalar): string {
     if (typeof value === 'string') return escapeString(value)
     if (typeof value === 'number') {
         const text = String(value)
-        if (text.includes('e') || text.includes('E')) {
+        // JavaScript writes an exponent with a lower-case e.
+        if (text.includes('e')) {
             rangeError('IGDB numeric values must not require scientific notation.')
         }
         return text
@@ -191,7 +179,7 @@ function predicate<E extends Endpoint>(endpoint: E, text: string, ast: Predicate
 
 function comparison<E extends Endpoint>(
     field: FieldRef<E, unknown, boolean>,
-    op: '=' | '!=' | '>' | '>=' | '<' | '<=',
+    op: '=' | '!=',
     value: unknown,
 ): Predicate<E> {
     const reference = getReference(field)
@@ -212,7 +200,13 @@ function numericComparison<E extends Endpoint>(
     if (typeof value !== 'number' || !Number.isFinite(value)) {
         typeError('Numeric comparisons require a finite number.')
     }
-    return comparison(field, op, value)
+    const reference = getReference(field)
+    return predicate<E>(reference.endpoint, `${reference.path} ${op} ${formatScalar(value)}`, {
+        kind: 'compare',
+        path: reference.path,
+        op,
+        value,
+    })
 }
 
 /** Compare a scalar field with a value of the same type. */
@@ -268,8 +262,7 @@ function combine<E extends Endpoint>(
     let children: PredicateAst[] | undefined
     const separator = operator === '&' ? ' & ' : ' | '
 
-    for (let i = 0; i < conditions.length; i++) {
-        const condition = conditions[i]
+    for (const condition of conditions) {
         if (condition === undefined) continue
         const entry = getPredicateEntry(condition)
         if (!first) {
@@ -656,13 +649,15 @@ export function serializePredicate<E extends Endpoint>(
     return compilePredicate(condition, endpoint)?.text
 }
 
-/** @internal */
+/** @internal Rejects forged sorts and sorts of another endpoint. */
 export function compileOrder<E extends Endpoint>(expression: OrderExpr<E>, endpoint: E): CompiledOrder {
-    const entry = getOrderEntry(expression)
-    if (entry.endpoint !== endpoint) {
-        typeError('The sort belongs to a different IGDB endpoint.')
-    }
-    return { text: entry.text, ast: entry.ast }
+    const entry = orders.get(expression) ?? NO_ORDER
+    if (!isOrderOf(entry, endpoint)) typeError('Expected an IGDB sort expression for this endpoint.')
+    return entry
+}
+
+function isOrderOf(entry: Partial<OrderEntry>, endpoint: Endpoint): entry is OrderEntry {
+    return entry.endpoint === endpoint
 }
 
 /** @internal */

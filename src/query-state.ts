@@ -40,25 +40,15 @@ export function isKnownEndpoint(endpoint: unknown): endpoint is Endpoint {
 }
 
 function normalizeFieldPaths(paths: readonly string[], pattern: RegExp, errorMessage: string): readonly string[] {
-    const len = paths.length
-    if (len === 0) typeError(errorMessage)
-    const deduped: string[] = []
-    const seen = len > 8 ? new Set<string>() : undefined
-    for (let i = 0; i < len; i++) {
-        const path = paths[i]
+    if (paths.length === 0) typeError(errorMessage)
+    const deduped = new Set<string>()
+    for (const path of paths) {
         if (typeof path !== 'string' || !pattern.test(path)) {
             typeError(errorMessage)
         }
-        if (seen) {
-            if (!seen.has(path)) {
-                seen.add(path)
-                deduped.push(path)
-            }
-        } else if (!deduped.includes(path)) {
-            deduped.push(path)
-        }
+        deduped.add(path)
     }
-    return deduped
+    return [...deduped]
 }
 
 /** @internal */
@@ -126,11 +116,9 @@ export function applyOffsetState(state: QueryState, count: number): QueryState {
 
 /** @internal */
 export function serializeQueryState(state: QueryState): string {
-    const fieldsText = state.fields.length === 1 ? state.fields[0] : state.fields.join(',')
-    let out = `fields ${fieldsText};`
-    if (state.exclude !== undefined && state.exclude.length > 0) {
-        const excludeText = state.exclude.length === 1 ? state.exclude[0] : state.exclude.join(',')
-        out += ` exclude ${excludeText};`
+    let out = `fields ${state.fields.join(',')};`
+    if (state.exclude !== undefined) {
+        out += ` exclude ${state.exclude.join(',')};`
     }
     if (state.search !== undefined) out += ` search ${state.search};`
     if (state.where !== undefined) out += ` where ${state.where};`
@@ -142,12 +130,10 @@ export function serializeQueryState(state: QueryState): string {
 
 /** @internal */
 export function serializeCountState(state: QueryState): string {
-    if (state.search !== undefined && state.where !== undefined) {
-        return `search ${state.search}; where ${state.where};`
-    }
-    if (state.search !== undefined) return `search ${state.search};`
-    if (state.where !== undefined) return `where ${state.where};`
-    return ''
+    const parts: string[] = []
+    if (state.search !== undefined) parts.push(`search ${state.search};`)
+    if (state.where !== undefined) parts.push(`where ${state.where};`)
+    return parts.join(' ')
 }
 
 /** @internal */

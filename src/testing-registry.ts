@@ -3,14 +3,9 @@ import type { IgdbEmulator } from './emulator-bridge.js'
 const TESTING_EMULATOR_KEY: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/testing-emulator')
 const EMULATOR_TRANSPORT: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/emulator-transport')
 
-/** @internal Type guard for `IgdbEmulator` instances created by `createIgdbEmulator()`. */
+/** @internal Type guard for `IgdbEmulator` instances created by `createIgdbEmulator()`, by the transport they carry. */
 export function isIgdbEmulator(value: unknown): value is IgdbEmulator {
-    return (
-        typeof value === 'object' &&
-        value !== null &&
-        !Array.isArray(value) &&
-        typeof Reflect.get(value, EMULATOR_TRANSPORT) === 'function'
-    )
+    return typeof value === 'object' && value !== null && typeof Reflect.get(value, EMULATOR_TRANSPORT) === 'function'
 }
 
 /** @internal Read the emulator installed by `setIgdbEmulator()`, if any. */
