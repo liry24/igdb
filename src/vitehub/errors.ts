@@ -40,8 +40,21 @@ export interface IgdbErrorCatalog {
     >
 }
 
+// vite-hub gives each ResultError a JSON without its data; IgdbResultErrorJSON carries it.
+function withJsonData<TArgs extends unknown[], TCode extends IgdbViteHubErrorCode>(
+    handle: IgdbErrorHandle<TArgs, TCode>,
+): IgdbErrorHandle<TArgs, TCode> {
+    const make = (...args: TArgs): IgdbResultError<TCode> => {
+        const error = handle(...args)
+        const json = error.toJSON()
+        Object.defineProperty(error, 'toJSON', { value: () => ({ ...json, data: error.data }) })
+        return error
+    }
+    return Object.assign(make, { is: handle.is })
+}
+
 function createIgdbErrors(): IgdbErrorCatalog {
-    return defineErrors({
+    const catalog: IgdbErrorCatalog = defineErrors({
         docs: 'https://github.com/liry24/igdb#vitehub',
         codes: {
             IGDB_CONFIG_MISSING: {
@@ -119,6 +132,16 @@ function createIgdbErrors(): IgdbErrorCatalog {
             },
         },
     })
+    return {
+        is: catalog.is,
+        IGDB_CONFIG_MISSING: withJsonData(catalog.IGDB_CONFIG_MISSING),
+        IGDB_AUTH_FAILED: withJsonData(catalog.IGDB_AUTH_FAILED),
+        IGDB_RATE_LIMITED: withJsonData(catalog.IGDB_RATE_LIMITED),
+        IGDB_UPSTREAM_ERROR: withJsonData(catalog.IGDB_UPSTREAM_ERROR),
+        IGDB_NETWORK_ERROR: withJsonData(catalog.IGDB_NETWORK_ERROR),
+        IGDB_TIMEOUT: withJsonData(catalog.IGDB_TIMEOUT),
+        IGDB_ABORTED: withJsonData(catalog.IGDB_ABORTED),
+    }
 }
 
 /** ViteHub error catalog for IGDB operations, compatible with `vite-hub/runtime` `toResponse()`. */
@@ -153,7 +176,6 @@ export function mapIgdbError(error: unknown): IgdbResultError {
                 ...(error.status === undefined ? {} : { status: error.status }),
                 cause: error,
             })
-        case 'INVALID_RESPONSE':
         default:
             if (error.phase === 'auth') {
                 return igdbErrors.IGDB_AUTH_FAILED({ cause: error })

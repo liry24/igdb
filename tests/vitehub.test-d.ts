@@ -89,9 +89,24 @@ expectTypeOf(query.cache(false)).toEqualTypeOf<typeof query>()
 // @ts-expect-error maxAge is required.
 query.cache({ staleIfError: 60 })
 
+// @ts-expect-error maxAge is required.
+query.cache({})
+
+// @ts-expect-error swr must be a boolean.
+query.cache({ maxAge: 60, swr: 'yes' })
+
+// @ts-expect-error The dev option was removed in favor of emulator: 'fallback'.
+useIgdbMode({ dev: true })
+
+// @ts-expect-error emulator: 'auto' was removed; omit emulator for the default.
+useIgdbMode({ emulator: 'auto' })
+
+// @ts-expect-error plain object rateLimit was replaced by createRateLimiter().
+useIgdbMode({ rateLimit: { maxPerSecond: 0 } })
+
 // 7. Compile-time rejections mirror core IgdbQuery
 // @ts-expect-error Unknown endpoints are rejected.
-clientWithSecret.query('not_an_endpoint')
+useIgdbQuery('not_an_endpoint', { clientId: 'id', clientSecret: sealedSecret })
 
 // @ts-expect-error Unknown nested fields are rejected.
 queryWithSecret.fields('cover.not_a_field')
@@ -100,4 +115,4 @@ queryWithSecret.fields('cover.not_a_field')
 queryWithSecret.where((g) => eq(g.rating, '80'))
 
 // @ts-expect-error Non-searchable endpoints reject search().
-clientWithSecret.query('covers').search('zelda')
+useIgdbQuery('covers', { clientId: 'id', clientSecret: sealedSecret }).search('zelda')

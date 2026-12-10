@@ -30,7 +30,11 @@ export interface PaginateOptions extends RequestOptions {
 
 const DEFAULT_QUERY_STATE: QueryState = /* @__PURE__ */ Object.freeze({ fields: /* @__PURE__ */ Object.freeze(['id']) })
 
-let readQuerySnapshot: (query: object) => { readonly endpoint: Endpoint; readonly state: QueryState } | undefined
+const querySnapshots = new WeakMap<object, { readonly endpoint: Endpoint; readonly state: QueryState }>()
+
+function isSafeInt(value: unknown): value is number {
+    return Number.isSafeInteger(value)
+}
 
 /** A reusable, immutable query. Await it or call execute() to fetch a fresh page. */
 export class IgdbQuery<
@@ -44,16 +48,12 @@ export class IgdbQuery<
     #built: string | undefined
     #builtCount: string | undefined
 
-    static {
-        readQuerySnapshot = (query: object) =>
-            #endpoint in query ? { endpoint: query.#endpoint, state: query.#state } : undefined
-    }
-
     /** @internal Construct queries with createIgdbClient().query(). */
     constructor(endpoint: E, transport: Transport, state: QueryState) {
         this.#endpoint = endpoint
         this.#transport = transport
         this.#state = state
+        querySnapshots.set(this, { endpoint, state })
     }
 
     #derive<NextSelection extends string = Selection, NextExcluded extends string = Excluded>(
@@ -224,7 +224,7 @@ export class IgdbQuery<
             invalidResponse()
         }
         const count: unknown = Reflect.get(result, 'count')
-        if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+        if (!isSafeInt(count) || count < 0) {
             invalidResponse()
         }
         return count
@@ -294,11 +294,10 @@ export class IgdbQuery<
     ): AsyncGenerator<QueryResult<E, Selection, Excluded>[], void, undefined> {
         let offset = this.#state.offset ?? 0
         const pageLimit = maxPages ?? Number.POSITIVE_INFINITY
+        const limitedQuery = this.limit(pageSize)
         for (let pageIndex = 0; pageIndex < pageLimit; pageIndex += 1) {
             const pageQuery =
-                offset === 0 && this.#state.offset === undefined
-                    ? this.limit(pageSize)
-                    : this.limit(pageSize).offset(offset)
+                offset === 0 && this.#state.offset === undefined ? limitedQuery : limitedQuery.offset(offset)
             // oxlint-disable-next-line no-await-in-loop -- Pagination fetches pages sequentially until exhausted.
             const page = await pageQuery.execute(requestOptions)
             if (page.length === 0) break
@@ -321,7 +320,8 @@ export class IgdbQuery<
 
 /** @internal Read the endpoint and immutable state of an `IgdbQuery` for `q.from()`. */
 export function getQuerySnapshot(query: object): { readonly endpoint: Endpoint; readonly state: QueryState } {
-    const snapshot = typeof query === 'object' && query !== null ? readQuerySnapshot?.(query) : undefined
+    const target: object = Object(query)
+    const snapshot = querySnapshots.get(target)
     if (!snapshot) {
         typeError('Expected an IgdbQuery created by createIgdbClient().query().')
     }

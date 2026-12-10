@@ -2,8 +2,7 @@ import { invalidResponse, typeError } from './errors.js'
 import {
     createMultiQuery,
     getMultiQueryEntries,
-    replayMultiQuery,
-    type IgdbMultiQuery,
+    IgdbMultiQuery,
     type MultiqueryBuilder,
     type MultiQueryEntry,
     type MultiQueryResult,
@@ -79,7 +78,7 @@ export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
         },
         [Symbol.for('@liry24/igdb/multiquery-replay')]: {
             value: (preview: object, requestOptions?: RequestOptions) =>
-                replayMultiQuery(transport, getMultiQueryEntries(preview)).execute(requestOptions),
+                new IgdbMultiQuery(transport, getMultiQueryEntries(preview)).execute(requestOptions),
         },
     })
     return client

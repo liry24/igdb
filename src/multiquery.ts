@@ -33,9 +33,16 @@ interface InternalMultiEntry {
     readonly state: QueryState
 }
 
-let readCountSubQuery: (value: object) => InternalMultiEntry | undefined
-let readSubQuery: (value: object) => InternalMultiEntry | undefined
-let readMultiQueryEntries: (query: object) => readonly CompiledMultiEntry[] | undefined
+const subQueries = /* @__PURE__ */ new WeakMap<object, InternalMultiEntry>()
+const multiQueryEntries = /* @__PURE__ */ new WeakMap<object, readonly CompiledMultiEntry[]>()
+
+function isSafeInt(value: unknown): value is number {
+    return Number.isSafeInteger(value)
+}
+
+function isRecord(value: unknown): value is object {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
 
 /** Opaque sub-query accepted inside `client.multiquery((q) => ({ ... }))`. */
 export interface MultiQueryEntry<Result = unknown> {
@@ -50,22 +57,10 @@ export type MultiQueryResult<Entries extends Record<string, MultiQueryEntry>> = 
 /** A lazy count sub-query created via `q(endpoint)...count()` inside `multiquery()`. */
 export class IgdbCountSubQuery<E extends Endpoint> implements MultiQueryEntry<number> {
     declare readonly '~result': number
-    readonly #scope: symbol
-    readonly #endpoint: E
-    readonly #state: QueryState
-
-    static {
-        readCountSubQuery = (value: object) =>
-            #scope in value
-                ? { scope: value.#scope, mode: 'count', endpoint: value.#endpoint, state: value.#state }
-                : undefined
-    }
 
     /** @internal */
     constructor(scope: symbol, endpoint: E, state: QueryState) {
-        this.#scope = scope
-        this.#endpoint = endpoint
-        this.#state = state
+        subQueries.set(this, { scope, mode: 'count', endpoint, state })
     }
 }
 
@@ -83,18 +78,12 @@ export class IgdbSubQuery<
     readonly #endpoint: E
     readonly #state: QueryState
 
-    static {
-        readSubQuery = (value: object) =>
-            #scope in value
-                ? { scope: value.#scope, mode: 'query', endpoint: value.#endpoint, state: value.#state }
-                : undefined
-    }
-
     /** @internal */
     constructor(scope: symbol, endpoint: E, state: QueryState) {
         this.#scope = scope
         this.#endpoint = endpoint
         this.#state = state
+        subQueries.set(this, { scope, mode: 'query', endpoint, state })
     }
 
     #derive<NextSelection extends string = Selection, NextExcluded extends string = Excluded>(
@@ -166,6 +155,11 @@ interface CompiledMultiEntry {
     readonly entry: InternalMultiEntry
 }
 
+// A field of a reply item: its own property only, so an inherited one counts as absent.
+function own(item: object, key: string): unknown {
+    return Object.hasOwn(item, key) ? Reflect.get(item, key) : undefined
+}
+
 /**
  * A reusable, immutable IGDB `/multiquery` batch returning a typed result object.
  * Await it directly or call `.execute(options)` to run up to 10 sub-queries in one HTTP request.
@@ -177,14 +171,11 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
     readonly #entries: readonly CompiledMultiEntry[]
     #built: string | undefined
 
-    static {
-        readMultiQueryEntries = (query: object) => (#entries in query ? query.#entries : undefined)
-    }
-
     /** @internal Construct multiqueries via `client.multiquery()`. */
     constructor(transport: Transport, entries: readonly CompiledMultiEntry[]) {
         this.#transport = transport
         this.#entries = entries
+        multiQueryEntries.set(this, entries)
     }
 
     /**
@@ -202,23 +193,15 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
      * @see https://api-docs.igdb.com/#multi-query
      */
     build(): string {
-        if (this.#built !== undefined) return this.#built
-        let out = ''
-        const entries = this.#entries
-        for (let i = 0; i < entries.length; i++) {
-            const item = entries[i]
-            if (!item) continue
-            const { name, entry } = item
-            const target = entry.mode === 'count' ? `${entry.endpoint}/count` : entry.endpoint
-            const body = entry.mode === 'count' ? serializeCountState(entry.state) : serializeQueryState(entry.state)
-            const line =
-                body.length > 0
-                    ? `query ${target} ${JSON.stringify(name)} { ${body} };`
-                    : `query ${target} ${JSON.stringify(name)} {};`
-            out = i === 0 ? line : `${out}\n${line}`
-        }
-        this.#built = out
-        return out
+        this.#built ??= this.#entries
+            .map(({ name, entry }) => {
+                const target = entry.mode === 'count' ? `${entry.endpoint}/count` : entry.endpoint
+                const body =
+                    entry.mode === 'count' ? serializeCountState(entry.state) : serializeQueryState(entry.state)
+                return `query ${target} ${JSON.stringify(name)} ${body.length > 0 ? `{ ${body} }` : '{}'};`
+            })
+            .join('\n')
+        return this.#built
     }
 
     /**
@@ -245,10 +228,10 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
         }
         const byName = new Map<string, object>()
         for (const item of raw as readonly unknown[]) {
-            if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+            if (!isRecord(item)) {
                 invalidResponse()
             }
-            const name: unknown = Reflect.get(item, 'name')
+            const name = own(item, 'name')
             if (typeof name !== 'string' || byName.has(name)) {
                 invalidResponse()
             }
@@ -262,27 +245,20 @@ export class IgdbMultiQuery<Result extends Record<string, unknown>> implements P
             }
             let entryValue: unknown
             if (entry.mode === 'count') {
-                const count: unknown = Object.hasOwn(matched, 'count') ? Reflect.get(matched, 'count') : undefined
-                if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) {
+                const count = own(matched, 'count')
+                if (!isSafeInt(count) || count < 0) {
                     invalidResponse()
                 }
                 entryValue = count
             } else {
-                const rows: unknown = Object.hasOwn(matched, 'result') ? Reflect.get(matched, 'result') : undefined
-                if (
-                    !Array.isArray(rows) ||
-                    rows.some((row: unknown) => row === null || typeof row !== 'object' || Array.isArray(row))
-                ) {
+                const rows = own(matched, 'result')
+                if (!Array.isArray(rows) || !rows.every(isRecord)) {
                     invalidResponse()
                 }
                 entryValue = rows
             }
-            Object.defineProperty(output, name, {
-                value: entryValue,
-                enumerable: true,
-                writable: true,
-                configurable: true,
-            })
+            // RESERVED_MULTIQUERY_NAMES already forbids '__proto__', 'constructor', and 'prototype'.
+            output[name] = entryValue
         }
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Each entry is validated against its mode (count vs rows).
         return output as Result
@@ -308,17 +284,10 @@ const INVALID_MULTIQUERY_NAME_PATTERN = /[\u0000-\u001F\u007F"\\{};]/
 
 /** @internal Read compiled immutable multiquery entries so ViteHub can replay without re-invoking the callback. */
 export function getMultiQueryEntries(query: object): readonly CompiledMultiEntry[] {
-    const entries = typeof query === 'object' && query !== null ? readMultiQueryEntries?.(query) : undefined
+    const target: object = Object(query)
+    const entries = multiQueryEntries.get(target)
     if (!entries) typeError('Expected an IgdbMultiQuery created by multiquery().')
     return entries
-}
-
-/** @internal Replay pre-compiled multiquery entries against a target transport. */
-export function replayMultiQuery<Result extends Record<string, unknown>>(
-    transport: Transport,
-    entries: readonly CompiledMultiEntry[],
-): IgdbMultiQuery<Result> {
-    return new IgdbMultiQuery<Result>(transport, entries)
 }
 
 /** @internal */
@@ -347,7 +316,7 @@ export function createMultiQuery<Entries extends Record<string, MultiQueryEntry>
     })
 
     const resultMap = callback(builder)
-    if (typeof resultMap !== 'object' || resultMap === null || Array.isArray(resultMap)) {
+    if (!isRecord(resultMap)) {
         typeError('multiquery() callback must return an object of sub-queries.')
     }
     const rawEntries = Object.entries(resultMap)
@@ -355,17 +324,12 @@ export function createMultiQuery<Entries extends Record<string, MultiQueryEntry>
         rangeError('multiquery() requires between 1 and 10 sub-queries.')
     }
     const compiled: CompiledMultiEntry[] = []
-    for (let i = 0; i < rawEntries.length; i++) {
-        const pair = rawEntries[i]
-        if (!pair) continue
-        const [name, value] = pair
+    for (const [name, value] of rawEntries) {
         if (name.length === 0 || RESERVED_MULTIQUERY_NAMES.has(name) || INVALID_MULTIQUERY_NAME_PATTERN.test(name)) {
             typeError(`Invalid multiquery entry name: "${name}".`)
         }
-        const entry =
-            typeof value === 'object' && value !== null
-                ? (readSubQuery?.(value) ?? readCountSubQuery?.(value))
-                : undefined
+        const target: object = Object(value)
+        const entry = subQueries.get(target)
         if (!entry || entry.scope !== scope) {
             typeError(`Invalid multiquery entry "${name}": expected a sub-query created by this callback.`)
         }

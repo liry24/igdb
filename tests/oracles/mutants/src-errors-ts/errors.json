@@ -1,0 +1,58 @@
+[
+    {
+        "id": "errors-name",
+        "source": "src/errors.ts",
+        "find": "override readonly name = 'IgdbError'",
+        "replace": "override readonly name = 'Error'",
+        "intent": "an IgdbError named Error",
+        "author": "Claude, the oracle author"
+    },
+    {
+        "id": "errors-status-defaulted",
+        "source": "src/errors.ts",
+        "find": "this.status = details.status",
+        "replace": "this.status = details.status ?? 0",
+        "intent": "a status of 0 on errors without one",
+        "author": "Claude, the oracle author"
+    },
+    {
+        "id": "errors-retry-after-defaulted",
+        "source": "src/errors.ts",
+        "find": "this.retryAfter = details.retryAfter",
+        "replace": "this.retryAfter = details.retryAfter ?? 0",
+        "intent": "a Retry-After of 0 on errors without one",
+        "author": "Claude, the oracle author"
+    },
+    {
+        "id": "errors-phase-fixed",
+        "source": "src/errors.ts",
+        "find": "this.phase = phase",
+        "replace": "this.phase = 'request'",
+        "intent": "every error in the request phase",
+        "author": "Claude, the oracle author"
+    },
+    {
+        "id": "errors-code-fixed",
+        "source": "src/errors.ts",
+        "find": "this.code = code",
+        "replace": "this.code = code === 'ABORTED' ? 'TIMEOUT' : code",
+        "intent": "an abort reported as a timeout",
+        "author": "Claude, the oracle author"
+    },
+    {
+        "id": "errors-invalid-response-phase",
+        "source": "src/errors.ts",
+        "find": "export function invalidResponse(phase: IgdbErrorPhase = 'request'): never",
+        "replace": "export function invalidResponse(phase: IgdbErrorPhase = 'auth'): never",
+        "intent": "an invalid IGDB reply reported in the auth phase",
+        "author": "Claude, the oracle author"
+    },
+    {
+        "id": "errors-range-as-type",
+        "source": "src/errors.ts",
+        "find": "    throw new RangeError(message)",
+        "replace": "    throw new TypeError(message)",
+        "intent": "a value out of range reported as a TypeError",
+        "author": "Claude, the oracle author"
+    }
+]

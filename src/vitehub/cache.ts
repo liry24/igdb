@@ -50,13 +50,13 @@ function validateTags(tags: CacheTags | undefined): CacheTags | undefined {
 }
 
 function tagsId(tags: CacheTags | undefined): unknown {
-    if (typeof tags !== 'function') return tags ?? null
+    if (typeof tags !== 'function') return tags
     let id = tagFunctionIds.get(tags)
     if (id === undefined) {
         id = nextTagFunctionId++
         tagFunctionIds.set(tags, id)
     }
-    return { fn: id }
+    return id
 }
 
 /** @internal Validate `.cache()` options synchronously. */
@@ -79,14 +79,7 @@ export function normalizeCacheOptions(options: IgdbCacheOptions): NormalizedCach
         throw new TypeError('cache name must be a non-empty string.')
     }
     const tags = validateTags(options.tags)
-    const id = JSON.stringify([
-        name,
-        maxAge,
-        staleMaxAge ?? null,
-        options.swr ?? null,
-        staleIfError ?? null,
-        tagsId(tags),
-    ])
+    const id = JSON.stringify([name, maxAge, staleMaxAge, options.swr, staleIfError, tagsId(tags)])
     return { id, name, maxAge, staleMaxAge, swr: options.swr, staleIfError, tags }
 }
 
@@ -112,13 +105,11 @@ function loadDefineCachedFunction(): Promise<DefineCachedFunction> {
     return cacheModule
 }
 
+// Looked up after the module load, so calls that start together with the same options share one runner.
 async function getCachedRunner(options: NormalizedCacheOptions): Promise<CachedRunner> {
+    const defineCachedFunction = await loadDefineCachedFunction()
     const existing = cachedRunners.get(options.id)
     if (existing) return existing
-
-    const defineCachedFunction = await loadDefineCachedFunction()
-    const raced = cachedRunners.get(options.id)
-    if (raced) return raced
 
     const { tags } = options
     const runnerOptions: Record<string, unknown> = {
@@ -156,10 +147,7 @@ export async function runCached<T>(
     run: () => Promise<T>,
     keyPrefix: string = endpoint,
 ): Promise<T> {
-    const existing = cachedRunners.get(options.id)
-    const [runner, hash] = existing
-        ? [existing, await sha256Hex(query)]
-        : await Promise.all([getCachedRunner(options), sha256Hex(query)])
+    const [runner, hash] = await Promise.all([getCachedRunner(options), sha256Hex(query)])
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Cached runner preserves the return type of `run`.
     return (await runner(`${keyPrefix}:${hash}`, run, { endpoint, mode, query })) as T
 }

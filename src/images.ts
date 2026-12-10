@@ -3,6 +3,9 @@
 const DEFAULT_IMAGE_BASE_URL = 'https://images.igdb.com/igdb/image/upload'
 const DEFAULT_HTTP_IMAGE_BASE_URL = 'http://images.igdb.com/igdb/image/upload'
 const IMAGE_ID_PATTERN = /^[A-Za-z0-9]{1,64}$/u
+// A URL exactly as written: an optional http(s) scheme in any case, then an authority and a path of printable ASCII.
+// Text that a URL parser would repair first (whitespace, control or non-ASCII characters, missing slashes) never matches.
+const URL_PATTERN = /^(?:([Hh][Tt][Tt][Pp][Ss]?):)?\/\/([!-.0-~]+)(\/[!-~]*)$/u
 const IMAGE_TAIL_PATTERN = /^\/t_[A-Za-z0-9_]+\/([A-Za-z0-9]{1,64})\.(?:jpe?g|png|webp)$/iu
 const SIZE_PATTERN =
     /^(?:original|(?:cover_(?:small|big)|screenshot_(?:med|big|huge)|logo_med|thumb|micro|720p|1080p)(?:_2x)?)$/
@@ -37,9 +40,7 @@ export interface IgdbImageUrlOptions {
 
 function normalizeBaseURL(value: string | undefined): string {
     if (value === undefined) return DEFAULT_IMAGE_BASE_URL
-    if (typeof value !== 'string' || !value.trim()) {
-        throw new TypeError('baseURL must be a non-empty HTTP(S) URL string.')
-    }
+    if (typeof value !== 'string') throw new TypeError('baseURL must be a non-empty HTTP(S) URL string.')
     if (value.includes('?') || value.includes('#')) {
         throw new TypeError('baseURL must not include query parameters or a hash fragment.')
     }
@@ -52,36 +53,23 @@ function normalizeBaseURL(value: string | undefined): string {
     if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
         throw new TypeError('baseURL must use http: or https: without embedded credentials.')
     }
-    if (parsed.search || parsed.hash) {
-        throw new TypeError('baseURL must not include query parameters or a hash fragment.')
-    }
     return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '')
 }
 
 function extractImageId(input: unknown, baseURL: string): string | undefined {
-    if (typeof input !== 'string' || !input) return undefined
+    if (typeof input !== 'string') return undefined
     if (IMAGE_ID_PATTERN.test(input)) return input
-    if (input.includes('?') || input.includes('#') || input.includes('..') || input.includes('\\')) return undefined
-    const raw = input.startsWith('//') ? `https:${input}` : input
-    let parsed: URL
-    try {
-        parsed = new URL(raw)
-    } catch {
-        return undefined
-    }
-    if (
-        (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
-        parsed.username ||
-        parsed.password ||
-        parsed.search ||
-        parsed.hash
-    ) {
-        return undefined
-    }
-    const normalized = `${parsed.origin}${parsed.pathname}`
-    for (const prefix of [DEFAULT_IMAGE_BASE_URL, DEFAULT_HTTP_IMAGE_BASE_URL, baseURL]) {
-        if (normalized.startsWith(prefix)) {
-            const match = IMAGE_TAIL_PATTERN.exec(normalized.slice(prefix.length))
+    const parts = URL_PATTERN.exec(input)
+    if (!parts) return undefined
+    // Read the origin as a URL parser writes it (scheme and host in lower case, no default port), and the path exactly
+    // as written, so dot segments, escapes, a query or a fragment never match a base.
+    const scheme = parts[1] === undefined ? 'https:' : `${parts[1].toLowerCase()}:`
+    const host = parts[2]!.toLowerCase()
+    const port = scheme === 'https:' ? ':443' : ':80'
+    const url = `${scheme}//${host.endsWith(port) ? host.slice(0, -port.length) : host}${parts[3]}`
+    for (const prefix of [baseURL, DEFAULT_IMAGE_BASE_URL, DEFAULT_HTTP_IMAGE_BASE_URL]) {
+        if (url.startsWith(prefix)) {
+            const match = IMAGE_TAIL_PATTERN.exec(url.slice(prefix.length))
             if (match) return match[1]
         }
     }

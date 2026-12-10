@@ -2,11 +2,13 @@
   "lockfileVersion": 1,
   "root": {
     "name": "@liry24/igdb",
-    "version": "4.4.0",
+    "version": "4.5.0",
     "specs": {
       "devDependencies": {
+        "@tanstack/oracles": "^0.0.1",
         "@types/node": "^26.6.11",
         "@vite-hub/kv": "^0.10.0",
+        "fast-check": "^4",
         "oxfmt": "^0.82.0",
         "oxlint": "^1.97.0",
         "taze": "^21.3.0",
@@ -18,8 +20,10 @@
       }
     },
     "dependencies": {
+      "@tanstack/oracles": "0.0.1",
       "@types/node": "26.6.11",
       "@vite-hub/kv": "0.10.0",
+      "fast-check": "4.11.0",
       "oxfmt": "0.82.0",
       "oxlint": "1.97.0",
       "taze": "21.3.0",
@@ -706,6 +710,25 @@
     "@standard-schema/spec@1.1.0": {
       "integrity": "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="
     },
+    "@tanstack/oracles@0.0.1": {
+      "integrity": "sha512-oXfwt6sh9jbdlacoOJQ0lEyvwuIGXparZ9YBwwvIjsAIu9eNpBImGb4TI/kO7MwEJaFrqwHgHuKiPtqRCNFXCw==",
+      "dependencies": {
+        "fast-check": "4.11.0",
+        "typescript-for-tanstack-oracles": "5.9.3",
+        "vitest": "5.1.2"
+      },
+      "bin": {
+        "oracle-gaps": "oracle-gaps/index.mjs"
+      },
+      "peerDependencies": {
+        "fast-check": "^4.0.0",
+        "vitest": "^4.1.0 || ^5.0.0"
+      },
+      "peers": {
+        "fast-check": "required",
+        "vitest": "required"
+      }
+    },
     "@tsrs/darwin-arm64@7.1.0-rc.1": {
       "integrity": "sha512-gJ/897Ua83wKmqt0Lw/z4H5rPG7UaxPUG5W8aeKj5cMjHZooBhCjF+16OxU8D+AdAsOOjeOpMZVTQF9PRfAMFA==",
       "os": [
@@ -1306,6 +1329,12 @@
     "exsolve@1.2.0": {
       "integrity": "sha512-h1pQPR9XoeSMdntRNCjyTznaume4UpfXrULBnlkZ2CUM/G5eSa+pBByGldO5uR8dxbPC+OuJXsPPNf+JZ81ADg=="
     },
+    "fast-check@4.11.0": {
+      "integrity": "sha512-V4Uc238rhQOdQlc+Gz7JG6SGBtrWnWL8d/6RyiBeCMcNKMhF6DZ0KkAVHJSyNV5r4lA0PmIpZ6iRpTVoz4qjoA==",
+      "dependencies": {
+        "pure-rand": "8.4.2"
+      }
+    },
     "fdir@6.5.0": {
       "integrity": "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==",
       "optionalDependencies": {
@@ -1775,6 +1804,9 @@
         "signal-exit": "3.0.7"
       }
     },
+    "pure-rand@8.4.2": {
+      "integrity": "sha512-vvuOGgcuPJAirlHvuQw1TrOiw7ptaIXXmIbNuiNOY6lNGJJH49PQ1Kj4nd783nPdQhQdicgOjVI2yI/9BD6/Ng=="
+    },
     "quansync@0.2.11": {
       "integrity": "sha512-AifT7QEbW9Nri4tAwR5M/uzpBuqfZf+zwaEM/QkzEjj7NBuFD2rBuy0K3dE+8wltbezDV7JMA0WfnCPYRSYbXA=="
     },
@@ -2006,6 +2038,15 @@
       "bin": {
         "tsrs": "bin/tsrs",
         "tsrs-lint": "bin/tsrs-lint"
+      }
+    },
+    "typescript-for-tanstack-oracles@5.9.3": {
+      "name": "typescript",
+      "resolved": "https://registry.npmjs.org/typescript/-/typescript-5.9.3.tgz",
+      "integrity": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==",
+      "bin": {
+        "tsc": "bin/tsc",
+        "tsserver": "bin/tsserver"
       }
     },
     "ufo@1.6.4": {

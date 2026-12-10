@@ -62,10 +62,16 @@ interface ClientInternals {
 }
 
 const CLIENT_INTERNALS: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/client-internals')
+const EMPTY_INIT = {} as const
 
+function isSafeInt(value: unknown): value is number {
+    return Number.isSafeInteger(value)
+}
+
+// createIgdbClient() attaches its internals under a global symbol, so copies of the package bundled apart share clients.
+// Object() takes any value, so everything that carries no internals reaches the one TypeError below.
 function resolveClientInternals(client: IgdbClient): ClientInternals {
-    const internals: unknown =
-        typeof client === 'object' && client !== null ? Reflect.get(client, CLIENT_INTERNALS) : undefined
+    const internals: unknown = Reflect.get(Object(client), CLIENT_INTERNALS)
     if (typeof internals !== 'object' || internals === null) {
         throw new TypeError('Expected an IgdbClient created by createIgdbClient().')
     }
@@ -78,55 +84,57 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function isNonEmptyString(value: unknown): value is string {
-    return typeof value === 'string' && value.trim().length > 0
+    return typeof value === 'string' && value.trim() !== ''
 }
 
 function isNonNegSafeInt(value: unknown): value is number {
-    return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    return isSafeInt(value) && value >= 0
 }
 
 function isSafeFileName(value: unknown): value is string {
     return isNonEmptyString(value) && !value.includes('/') && !value.includes('\\') && !value.includes('..')
 }
 
-function isHttpsUrl(value: unknown): value is string {
-    if (!isNonEmptyString(value)) return false
+function parseUrl(value: string): URL | undefined {
     try {
-        const parsed = new URL(value)
-        return parsed.protocol === 'https:' && !parsed.username && !parsed.password
+        return new URL(value)
     } catch {
-        return false
+        return undefined
     }
+}
+
+function isHttpsUrl(value: unknown): value is string {
+    const url = typeof value === 'string' ? parseUrl(value) : undefined
+    return url?.protocol === 'https:' && !url.username && !url.password
+}
+
+// A field of a response record: its own property only, so an inherited one counts as absent.
+function own(value: object, key: string): unknown {
+    return Object.hasOwn(value, key) ? Reflect.get(value, key) : undefined
 }
 
 function isDumpSummary(value: unknown): value is IgdbDataDumpSummary {
     return (
         isRecord(value) &&
-        Object.hasOwn(value, 'endpoint') &&
-        Object.hasOwn(value, 'file_name') &&
-        Object.hasOwn(value, 'updated_at') &&
-        isNonEmptyString(value.endpoint) &&
-        isSafeFileName(value.file_name) &&
-        isNonNegSafeInt(value.updated_at)
+        isNonEmptyString(own(value, 'endpoint')) &&
+        isSafeFileName(own(value, 'file_name')) &&
+        isNonNegSafeInt(own(value, 'updated_at'))
     )
 }
 
 function isDumpDetail(value: unknown): value is IgdbDataDumpDetail {
-    if (
-        !isDumpSummary(value) ||
-        !Object.hasOwn(value, 's3_url') ||
-        !Object.hasOwn(value, 'schema_version') ||
-        !Object.hasOwn(value, 'schema')
-    ) {
-        return false
-    }
-    const schema: unknown = Reflect.get(value, 'schema')
+    return isDumpSummary(value) && hasDetailFields(value)
+}
+
+function hasDetailFields(value: object): boolean {
+    const size = own(value, 'size_bytes')
+    const schema = own(value, 'schema')
     return (
-        isHttpsUrl(Reflect.get(value, 's3_url')) &&
-        (Reflect.get(value, 'size_bytes') === undefined || isNonNegSafeInt(Reflect.get(value, 'size_bytes'))) &&
-        isNonEmptyString(Reflect.get(value, 'schema_version')) &&
+        isHttpsUrl(own(value, 's3_url')) &&
+        (size === undefined || isNonNegSafeInt(size)) &&
+        isNonEmptyString(own(value, 'schema_version')) &&
         isRecord(schema) &&
-        Object.values(schema).every((v) => typeof v === 'string')
+        Object.values(schema).every((type) => typeof type === 'string')
     )
 }
 
@@ -148,14 +156,13 @@ function isDumpDetail(value: unknown): value is IgdbDataDumpDetail {
  * @see https://api-docs.igdb.com/#data-dumps
  */
 export function createIgdbDumps(client: IgdbClient): IgdbDumpsClient {
-    const { transport, isKnownEndpoint, invalidResponse } = resolveClientInternals(client)
+    const internals: ClientInternals = resolveClientInternals(client)
+    const { transport, isKnownEndpoint } = internals
 
     return {
         async list(options) {
-            const result = await transport.requestHttp('GET', 'dumps', {}, options)
-            if (!Array.isArray(result) || !result.every(isDumpSummary)) {
-                return invalidResponse()
-            }
+            const result = await transport.requestHttp('GET', 'dumps', EMPTY_INIT, options)
+            if (!Array.isArray(result) || !result.every(isDumpSummary)) internals.invalidResponse()
             return result
         },
 
@@ -163,10 +170,8 @@ export function createIgdbDumps(client: IgdbClient): IgdbDumpsClient {
             if (endpoint === 'search' || !isKnownEndpoint(endpoint)) {
                 throw new TypeError('Unknown or unsupported IGDB dump endpoint.')
             }
-            const result = await transport.requestHttp('GET', `dumps/${endpoint}`, {}, options)
-            if (!isDumpDetail(result)) {
-                return invalidResponse()
-            }
+            const result = await transport.requestHttp('GET', `dumps/${endpoint}`, EMPTY_INIT, options)
+            if (!isDumpDetail(result)) internals.invalidResponse()
             return result
         },
     }

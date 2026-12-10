@@ -24,21 +24,14 @@ import { normalizeCacheOptions, runCached, type NormalizedCacheOptions } from '.
 import { resolveIgdbConfiguration } from './env.js'
 import { igdbErrors, mapIgdbError } from './errors.js'
 import { createKvTokenCache } from './kv-cache.js'
-import { isKvLike, isRecord, isTokenCache } from './shared.js'
+import { isKvLike, isRecord, isTokenCache, setBounded } from './shared.js'
 import type { IgdbCacheOptions, IgdbMode, IgdbResult, ViteHubIgdbOptions } from './types.js'
 
 const QUERY_REPLAY: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/query-replay')
 const MULTIQUERY_REPLAY: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/multiquery-replay')
 
-const inertFetch: typeof globalThis.fetch = (): never => {
-    throw new Error('Inert preview client cannot execute requests.')
-}
-
-const inertPreviewClient: IgdbClient = /* @__PURE__ */ createIgdbClient({
-    clientId: '0',
-    accessToken: '0',
-    fetch: inertFetch,
-})
+// Builds queries and multiqueries only: each one runs by replay on the client that answers it.
+const previewClient: IgdbClient = /* @__PURE__ */ createIgdbClient({ clientId: '0', accessToken: '0' })
 
 const viteHubQueryPreviews: WeakMap<object, object> = /* @__PURE__ */ new WeakMap()
 
@@ -55,20 +48,23 @@ function typeError(message: string): never {
 }
 
 function validateTimeout(value: number): void {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
+    if (!Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
         typeError('timeout must be a positive number no greater than 2147483647.')
     }
 }
 
-type LiveExecutionPlan = {
-    readonly mode: 'live'
-    readonly clientId: string
-    readonly auth: 'accessToken' | 'clientSecret'
-    readonly credential: string
-}
+type LiveExecutionPlan = { readonly mode: 'live'; readonly clientId: string } & (
+    | { readonly accessToken: string; readonly clientSecret?: undefined }
+    | { readonly clientSecret: string; readonly accessToken?: undefined }
+)
 
 type ExecutionPlan =
-    | { readonly mode: 'emulator'; readonly emulator?: IgdbEmulator | undefined }
+    | {
+          readonly mode: 'emulator'
+          // An emulator to answer with, else options to make one with (none for the built-in fixtures).
+          readonly emulator?: IgdbEmulator | undefined
+          readonly options?: IgdbEmulatorOptions | undefined
+      }
     | LiveExecutionPlan
     | { readonly mode: 'unconfigured'; readonly envKey: string | undefined }
 
@@ -80,12 +76,16 @@ function resolveExecution(options: ViteHubIgdbOptions): ExecutionPlan {
     const testingEmulator = getTestingEmulator()
     if (testingEmulator !== undefined) return { mode: 'emulator', emulator: testingEmulator }
 
+    const { emulator } = options
+    if (emulator === true) return EMULATOR_PLAN
     // An IgdbEmulator instance and IgdbEmulatorOptions are both records.
-    if (options.emulator === true || isRecord(options.emulator)) return EMULATOR_PLAN
+    if (isRecord(emulator)) {
+        return isIgdbEmulator(emulator) ? { mode: 'emulator', emulator } : { mode: 'emulator', options: emulator }
+    }
 
     const config = resolveIgdbConfiguration(options)
     // Only present when declared with igdbEnv({ emulator: true }) or supplied through the env option.
-    if (options.emulator !== false && config.emulatorFlag === true) return EMULATOR_PLAN
+    if (emulator !== false && config.emulatorFlag === true) return EMULATOR_PLAN
 
     const { clientId, clientSecret, accessToken } = config
     if (clientId !== undefined) {
@@ -98,15 +98,15 @@ function resolveExecution(options: ViteHubIgdbOptions): ExecutionPlan {
             typeError('Provide at most one of accessToken or clientSecret.')
         }
         if (accessToken !== undefined && options.clientSecret === undefined) {
-            return { mode: 'live', clientId, auth: 'accessToken', credential: accessToken }
+            return { mode: 'live', clientId, accessToken }
         }
         if (clientSecret !== undefined) {
-            return { mode: 'live', clientId, auth: 'clientSecret', credential: clientSecret }
+            return { mode: 'live', clientId, clientSecret }
         }
     }
 
     // The library never guesses the environment; falling back is an explicit choice of the caller.
-    if (options.emulator === 'fallback' && config.emulatorFlag === undefined) return EMULATOR_PLAN
+    if (emulator === 'fallback' && config.emulatorFlag === undefined) return EMULATOR_PLAN
     return { mode: 'unconfigured', envKey: config.envKey }
 }
 
@@ -153,23 +153,16 @@ function validateViteHubOptions(options: ViteHubIgdbOptions): void {
             'dev option was removed. Pass emulator: "fallback" where missing credentials should use the emulator.',
         )
     }
+    // createIgdbClient() checks the transport options; the client itself is never used.
+    const { baseURL, retry, retryDelay, retryStatusCodes, rateLimit } = options
     if (
-        options.baseURL !== undefined ||
-        options.retry !== undefined ||
-        options.retryDelay !== undefined ||
-        options.retryStatusCodes !== undefined ||
-        options.rateLimit !== undefined
+        baseURL !== undefined ||
+        retry !== undefined ||
+        retryDelay !== undefined ||
+        retryStatusCodes !== undefined ||
+        rateLimit !== undefined
     ) {
-        createIgdbClient({
-            clientId: '0',
-            accessToken: '0',
-            ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
-            ...(options.retry === undefined ? {} : { retry: options.retry }),
-            ...(options.retryDelay === undefined ? {} : { retryDelay: options.retryDelay }),
-            ...(options.retryStatusCodes === undefined ? {} : { retryStatusCodes: options.retryStatusCodes }),
-            ...(options.rateLimit === undefined ? {} : { rateLimit: options.rateLimit }),
-            fetch: inertFetch,
-        })
+        createIgdbClient({ clientId: '0', accessToken: '0', baseURL, retry, retryDelay, retryStatusCodes, rateLimit })
     }
 }
 
@@ -188,9 +181,9 @@ function detachOnAbort<T>(result: Promise<IgdbResult<T>>, signal: AbortSignal | 
 }
 
 function stripSignal(options: RequestOptions | undefined): RequestOptions | undefined {
-    if (options === undefined) return undefined
+    if (options?.signal === undefined) return options
     const { signal: _ignored, ...rest } = options
-    return Object.keys(rest).length > 0 ? rest : undefined
+    return rest
 }
 
 function executeCached<T>(
@@ -255,110 +248,73 @@ function canShareLiveClient(options: ViteHubIgdbOptions): boolean {
     )
 }
 
+// The emulator module, with its fixtures, loads only when an emulator answers.
+async function createEmulator(options: IgdbEmulatorOptions | undefined): Promise<IgdbEmulator> {
+    const { createIgdbEmulator } = await import('../emulator.js')
+    return createIgdbEmulator(options)
+}
+
 function createExecutionRuntime(options: ViteHubIgdbOptions): ExecutionRuntime {
-    let cachedEmulator: IgdbEmulator | undefined = isIgdbEmulator(options.emulator) ? options.emulator : undefined
     let resolvedKvCache: IgdbTokenCache | undefined = options.tokenCache
-    let cachedLive:
-        | {
-              readonly auth: 'accessToken' | 'clientSecret'
-              readonly clientId: string
-              readonly credential: string
-              readonly client: IgdbClient
-          }
-        | undefined
+    // The core client of the credentials this runtime used last, by their JSON.
+    let cachedLive: { readonly identity: string; readonly client: IgdbClient } | undefined
+    // Requests that start together share one emulator, made from the options once.
+    let createdEmulator: Promise<IgdbEmulator> | undefined
     let cachedEmulatorClient: { readonly emulator: IgdbEmulator; readonly client: IgdbClient } | undefined
 
     function getTokenCache(): IgdbTokenCache | undefined {
-        if (resolvedKvCache) return resolvedKvCache
-        if (options.kv === false) return undefined
-        if (options.kv === undefined || options.kv === true) {
-            resolvedKvCache = createKvTokenCache()
-        } else if (typeof options.kv === 'string' || isKvLike(options.kv)) {
-            resolvedKvCache = createKvTokenCache({ kv: options.kv })
-        } else {
-            resolvedKvCache = createKvTokenCache(options.kv)
-        }
+        if (resolvedKvCache !== undefined || options.kv === false) return resolvedKvCache
+        const kv = options.kv
+        resolvedKvCache = createKvTokenCache(
+            typeof kv === 'object' && !isKvLike(kv) ? kv : { kv: kv === true ? undefined : kv },
+        )
         return resolvedKvCache
     }
 
-    async function getOrCreateEmulator(): Promise<IgdbEmulator> {
-        if (cachedEmulator) return cachedEmulator
-        const { createIgdbEmulator } = await import('../emulator.js')
-        if (cachedEmulator) return cachedEmulator
-        const emulatorOptions: IgdbEmulatorOptions | undefined =
-            isRecord(options.emulator) && !isIgdbEmulator(options.emulator) ? options.emulator : undefined
-        cachedEmulator = createIgdbEmulator(emulatorOptions)
-        return cachedEmulator
+    function createLiveClient(plan: LiveExecutionPlan): IgdbClient {
+        const transport = {
+            clientId: plan.clientId,
+            timeout: options.timeout,
+            baseURL: options.baseURL,
+            retry: options.retry,
+            retryDelay: options.retryDelay,
+            retryStatusCodes: options.retryStatusCodes,
+            rateLimit: options.rateLimit,
+            fetch: options.fetch,
+        }
+        if (plan.accessToken !== undefined) return createIgdbClient({ ...transport, accessToken: plan.accessToken })
+        const tokenCache = getTokenCache()
+        return createIgdbClient({
+            ...transport,
+            clientSecret: plan.clientSecret,
+            ...(tokenCache === undefined ? {} : { tokenCache }),
+        })
+    }
+
+    function shareLiveClient(plan: LiveExecutionPlan, identity: string): IgdbClient {
+        const fetchKey = options.fetch ?? globalThis.fetch
+        if (!canShareLiveClient(options) || typeof fetchKey !== 'function') return createLiveClient(plan)
+        let bucket = sharedLiveClientsByFetch.get(fetchKey)
+        if (!bucket) {
+            bucket = new Map<string, IgdbClient>()
+            sharedLiveClientsByFetch.set(fetchKey, bucket)
+        }
+        // The token store: none (false), the default store (true or omitted), or a store by its name.
+        const key = JSON.stringify([identity, options.baseURL, options.timeout, options.retry, options.kv ?? true])
+        return bucket.get(key) ?? setBounded(bucket, key, createLiveClient(plan), MAX_SHARED_CLIENTS_PER_FETCH)
     }
 
     function getLiveClient(plan: LiveExecutionPlan): IgdbClient {
-        if (
-            cachedLive !== undefined &&
-            cachedLive.auth === plan.auth &&
-            cachedLive.clientId === plan.clientId &&
-            cachedLive.credential === plan.credential
-        ) {
-            return cachedLive.client
-        }
-
-        const fetchKey = options.fetch ?? globalThis.fetch
-        let sharedBucket: Map<string, IgdbClient> | undefined
-        let sharedKey: string | undefined
-        if (canShareLiveClient(options) && typeof fetchKey === 'function') {
-            sharedBucket = sharedLiveClientsByFetch.get(fetchKey)
-            if (!sharedBucket) {
-                sharedBucket = new Map<string, IgdbClient>()
-                sharedLiveClientsByFetch.set(fetchKey, sharedBucket)
-            }
-            const kvKey = typeof options.kv === 'string' ? options.kv : options.kv === false ? '0' : '1'
-            sharedKey = `${plan.auth}\0${plan.clientId}\0${plan.credential}\0${options.baseURL ?? ''}\0${options.timeout ?? ''}\0${options.retry ?? ''}\0${kvKey}`
-            const existing = sharedBucket.get(sharedKey)
-            if (existing) {
-                cachedLive = { auth: plan.auth, clientId: plan.clientId, credential: plan.credential, client: existing }
-                return existing
-            }
-        }
-
-        const shared = {
-            clientId: plan.clientId,
-            ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-            ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
-            ...(options.retry === undefined ? {} : { retry: options.retry }),
-            ...(options.retryDelay === undefined ? {} : { retryDelay: options.retryDelay }),
-            ...(options.retryStatusCodes === undefined ? {} : { retryStatusCodes: options.retryStatusCodes }),
-            ...(options.rateLimit === undefined ? {} : { rateLimit: options.rateLimit }),
-            ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
-        }
-        let client: IgdbClient
-        if (plan.auth === 'accessToken') {
-            client = createIgdbClient({ ...shared, accessToken: plan.credential })
-        } else {
-            const tokenCache = getTokenCache()
-            client = createIgdbClient({
-                ...shared,
-                clientSecret: plan.credential,
-                ...(tokenCache === undefined ? {} : { tokenCache }),
-            })
-        }
-        if (sharedBucket && sharedKey !== undefined) {
-            if (sharedBucket.size >= MAX_SHARED_CLIENTS_PER_FETCH) {
-                const oldest = sharedBucket.keys().next().value
-                if (oldest !== undefined) sharedBucket.delete(oldest)
-            }
-            sharedBucket.set(sharedKey, client)
-        }
-        cachedLive = { auth: plan.auth, clientId: plan.clientId, credential: plan.credential, client }
-        return client
+        const identity = JSON.stringify([plan.clientId, plan.accessToken, plan.clientSecret])
+        if (cachedLive?.identity !== identity) cachedLive = { identity, client: shareLiveClient(plan, identity) }
+        return cachedLive.client
     }
 
     function getEmulatorClient(emulator: IgdbEmulator): IgdbClient {
         if (cachedEmulatorClient?.emulator === emulator) {
             return cachedEmulatorClient.client
         }
-        const client = createIgdbClient({
-            emulator,
-            ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
-        })
+        const client = createIgdbClient({ emulator, timeout: options.timeout })
         cachedEmulatorClient = { emulator, client }
         return client
     }
@@ -366,7 +322,7 @@ function createExecutionRuntime(options: ViteHubIgdbOptions): ExecutionRuntime {
     let cacheBasePrefix = ''
     if (options.baseURL) {
         let end = options.baseURL.length
-        while (end > 0 && options.baseURL.charCodeAt(end - 1) === 47) end -= 1
+        while (options.baseURL.charCodeAt(end - 1) === 47) end -= 1
         cacheBasePrefix = `${options.baseURL.slice(0, end)}::`
     }
 
@@ -406,7 +362,7 @@ function createExecutionRuntime(options: ViteHubIgdbOptions): ExecutionRuntime {
 
             const client =
                 plan.mode === 'emulator'
-                    ? getEmulatorClient(plan.emulator ?? (await getOrCreateEmulator()))
+                    ? getEmulatorClient(plan.emulator ?? (await (createdEmulator ??= createEmulator(plan.options))))
                     : getLiveClient(plan)
 
             try {
@@ -590,7 +546,8 @@ export class ViteHubIgdbQuery<
     paginate(
         options?: PaginateOptions,
     ): AsyncGenerator<IgdbResult<QueryResult<E, Selection, Excluded>[]>, void, undefined> {
-        if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
+        const rawOptions: unknown = options
+        if (rawOptions !== undefined && !isRecord(rawOptions)) {
             typeError('paginate() options must be an object.')
         }
         const pageSize = options?.pageSize ?? this.#limit ?? 500
@@ -617,9 +574,9 @@ export class ViteHubIgdbQuery<
     ): AsyncGenerator<IgdbResult<QueryResult<E, Selection, Excluded>[]>, void, undefined> {
         let offset = this.#offset ?? 0
         const pageLimit = maxPages ?? Number.POSITIVE_INFINITY
+        const limited = this.limit(pageSize)
         for (let pageIndex = 0; pageIndex < pageLimit; pageIndex += 1) {
-            const pageQuery =
-                offset === 0 && this.#offset === undefined ? this.limit(pageSize) : this.limit(pageSize).offset(offset)
+            const pageQuery = offset === 0 && this.#offset === undefined ? limited : limited.offset(offset)
             // oxlint-disable-next-line no-await-in-loop -- Pagination fetches pages sequentially until exhausted.
             const result = await pageQuery.execute(requestOptions)
             if (result[0]) {
@@ -725,7 +682,7 @@ export class ViteHubIgdbMultiQuery<Result extends Record<string, unknown>> imple
  */
 export function useIgdbQuery<E extends Endpoint>(endpoint: E, options: ViteHubIgdbOptions = {}): ViteHubIgdbQuery<E> {
     validateViteHubOptions(options)
-    const preview = inertPreviewClient.query(endpoint)
+    const preview = previewClient.query(endpoint)
     return new ViteHubIgdbQuery<E>(endpoint, preview, undefined, createExecutionRuntime(options))
 }
 
@@ -742,7 +699,7 @@ export function useIgdbMultiquery<Entries extends Record<string, MultiQueryEntry
     if (typeof callback !== 'function') {
         typeError('useIgdbMultiquery() expects a builder callback function.')
     }
-    const preview = inertPreviewClient.multiquery((q) => {
+    const preview = previewClient.multiquery((q) => {
         const wrapped = Object.assign(<E extends Endpoint>(endpoint: E): IgdbSubQuery<E> => q(endpoint), {
             from<E extends Endpoint, Selection extends string, Excluded extends string>(
                 source: IgdbQuery<E, Selection, Excluded> | ViteHubIgdbQuery<E, Selection, Excluded>,

@@ -123,7 +123,7 @@ export interface IgdbEnvOptions {
     readonly optional?: boolean | undefined
     /**
      * Declare the boolean `emulator` field (`IGDB_USE_EMULATOR`). Default: `false`.
-     * Without the declaration `useIgdb()` never reads the variable, so a stray value cannot switch a deployment to
+     * Without the declaration `useIgdbQuery()`, `useIgdbMultiquery()`, and `useIgdbMode()` never read the variable, so a stray value cannot switch a deployment to
      * fixture data. Once declared, the variable forces the emulator on or off wherever it is set.
      */
     readonly emulator?: boolean | undefined
@@ -132,7 +132,7 @@ export interface IgdbEnvOptions {
 }
 
 /**
- * Source that answers `useIgdb()` queries, as reported by `ViteHubIgdbClient.mode()`:
+ * Source that answers ViteHub queries, as reported by `useIgdbMode()`:
  * - `'live'`: the IGDB API with the resolved Twitch credentials
  * - `'emulator'`: `@liry24/igdb/emulator`
  * - `'unconfigured'`: no usable credentials, so queries return `IGDB_CONFIG_MISSING`

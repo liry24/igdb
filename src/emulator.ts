@@ -1,13 +1,13 @@
 import type { EmulatorExecutor, OrderAst, PredicateAst, QueryPlan, Scalar } from './emulator-bridge.js'
-import type { Cover, Endpoint, EndpointMap, Game, IgdbEmulator, Platform, RequestOptions } from './index.js'
+import { rawEmulatorAliases, rawEmulatorDataset, type EmulatorDataset } from './emulator-fixtures.js'
+import type { Endpoint, IgdbEmulator, RequestOptions } from './index.js'
+import { relations } from './relations.js'
 
+export type { EmulatorDataset } from './emulator-fixtures.js'
 export type { IgdbEmulator } from './index.js'
 
 const EMULATOR_TRANSPORT: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/emulator-transport')
-
-export type EmulatorDataset = Partial<{
-    [E in Endpoint]: readonly EndpointMap[E][]
-}>
+const WORD_SEPARATOR = /[\s\-_:/.,]/g
 
 export interface IgdbEmulatorQueryContext {
     readonly endpoint: Endpoint | 'multiquery' | `${Endpoint}/count`
@@ -43,24 +43,28 @@ export interface IgdbEmulatorOptions {
 }
 
 type EntityRecord = Record<string, unknown>
-type TableIndex = ReadonlyMap<number, EntityRecord>
-
-interface CompiledPathStep {
-    readonly segment: string
-    readonly targetIndex: TableIndex | undefined
-}
+type TableRecord = EntityRecord & { readonly id: number }
+type TableIndex = ReadonlyMap<number, TableRecord>
+type Tables = ReadonlyMap<string, TableIndex>
 
 interface CompiledPath {
-    readonly singleSegment: string | undefined
-    readonly steps: readonly CompiledPathStep[]
+    readonly steps: readonly { readonly field: string; readonly targetIndex: TableIndex | undefined }[]
+    readonly field: string
 }
 
 interface ProjectionNode {
-    wildcard: boolean
+    wildcard?: boolean
     readonly endpoint: string | undefined
-    readonly targetIndex: TableIndex | undefined
+    readonly targetIndex?: TableIndex | undefined
     readonly children: Map<string, ProjectionNode>
 }
+
+interface ExclusionNode {
+    excluded?: boolean
+    readonly children: Map<string, ExclusionNode>
+}
+
+type ExclusionMap = Map<string, ExclusionNode>
 
 function isRecord(value: unknown): value is EntityRecord {
     return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -74,7 +78,8 @@ function deepClone<T>(value: T): T {
     if (isRecord(value)) {
         const copy: EntityRecord = {}
         for (const [key, entry] of Object.entries(value)) {
-            if (entry !== undefined) copy[key] = deepClone(entry)
+            // A JSON `__proto__` key would set the copy's prototype instead of a field: it is left out.
+            if (key !== '__proto__') copy[key] = deepClone(entry)
         }
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Recursive clone preserves object shape.
         return copy as unknown as T
@@ -83,354 +88,158 @@ function deepClone<T>(value: T): T {
 }
 
 function deepFreeze<T>(value: T): T {
-    if (Array.isArray(value)) {
-        for (const item of value) deepFreeze(item)
-        return Object.freeze(value)
-    }
-    if (isRecord(value)) {
+    if (typeof value === 'object' && value !== null) {
         for (const entry of Object.values(value)) deepFreeze(entry)
-        return Object.freeze(value)
+        Object.freeze(value)
     }
     return value
 }
 
-const builtInCovers: readonly Cover[] = [
-    { id: 1001, game: 126459, image_id: 'co2mvt', width: 600, height: 800 },
-    { id: 1002, game: 114795, image_id: 'co1wzo', width: 600, height: 800 },
-    { id: 1003, game: 191692, image_id: 'co5vmg', width: 600, height: 800 },
-    { id: 1004, game: 115, image_id: 'co49wj', width: 600, height: 800 },
-    { id: 1005, game: 125174, image_id: 'co530b', width: 600, height: 800 },
-    { id: 1006, game: 242408, image_id: 'co670h', width: 600, height: 800 },
-    { id: 1007, game: 119133, image_id: 'co4jni', width: 600, height: 800 },
-    { id: 1008, game: 279661, image_id: 'co904o', width: 600, height: 800 },
-    { id: 1009, game: 143613, image_id: 'co4s11', width: 600, height: 800 },
-    { id: 1010, game: 121, image_id: 'co8fu7', width: 600, height: 800 },
-    { id: 1011, game: 386, image_id: 'co670k', width: 600, height: 800 },
-    { id: 1012, game: 115289, image_id: 'co3p2d', width: 600, height: 800 },
-    { id: 1013, game: 217590, image_id: 'co7lbb', width: 600, height: 800 },
-]
-
-const builtInPlatforms: readonly Platform[] = [
-    { id: 6, slug: 'win', name: 'PC (Microsoft Windows)', abbreviation: 'PC' },
-    { id: 48, slug: 'ps4--1', name: 'PlayStation 4', abbreviation: 'PS4' },
-    { id: 130, slug: 'switch', name: 'Nintendo Switch', abbreviation: 'Switch' },
-    { id: 167, slug: 'ps5', name: 'PlayStation 5', abbreviation: 'PS5' },
-    { id: 169, slug: 'series-x-s', name: 'Xbox Series X|S', abbreviation: 'Series X|S' },
-]
-
-const builtInGames: readonly Game[] = [
-    { id: 126459, slug: 'valorant', name: 'VALORANT', cover: 1001, platforms: [6, 167, 169], rating: 78 },
-    {
-        id: 114795,
-        slug: 'apex-legends',
-        name: 'Apex Legends',
-        cover: 1002,
-        platforms: [6, 48, 130, 167, 169],
-        rating: 81,
-    },
-    {
-        id: 191692,
-        slug: 'street-fighter-6',
-        name: 'Street Fighter 6',
-        cover: 1003,
-        platforms: [6, 48, 167, 169],
-        rating: 89,
-    },
-    { id: 115, slug: 'league-of-legends', name: 'League of Legends', cover: 1004, platforms: [6], rating: 80 },
-    {
-        id: 125174,
-        slug: 'overwatch-2',
-        name: 'Overwatch 2',
-        cover: 1005,
-        platforms: [6, 48, 130, 167, 169],
-        rating: 72,
-    },
-    { id: 242408, slug: 'counter-strike-2', name: 'Counter-Strike 2', cover: 1006, platforms: [6], rating: 82 },
-    { id: 119133, slug: 'elden-ring', name: 'Elden Ring', cover: 1007, platforms: [6, 48, 167, 169], rating: 95 },
-    {
-        id: 279661,
-        slug: 'monster-hunter-wilds',
-        name: 'Monster Hunter Wilds',
-        cover: 1008,
-        platforms: [6, 167, 169],
-        rating: 87,
-    },
-    { id: 143613, slug: 'splatoon-3', name: 'Splatoon 3', cover: 1009, platforms: [130], rating: 84 },
-    { id: 121, slug: 'minecraft', name: 'Minecraft', cover: 1010, platforms: [6, 48, 130, 167, 169], rating: 91 },
-    { id: 27789, slug: 'vrchat', name: 'VRChat', platforms: [6], rating: 76 },
-    {
-        id: 386,
-        slug: 'final-fantasy-xiv-online',
-        name: 'Final Fantasy XIV Online',
-        cover: 1011,
-        platforms: [6, 48, 167, 169],
-        rating: 88,
-    },
-    {
-        id: 115289,
-        slug: 'hollow-knight-silksong',
-        name: 'Hollow Knight: Silksong',
-        cover: 1012,
-        platforms: [6, 130, 167, 169],
-        rating: 92,
-    },
-    { id: 217590, slug: 'tekken-8', name: 'Tekken 8', cover: 1013, platforms: [6, 167, 169], rating: 88 },
-    { id: 228530, slug: 'hades-ii', name: 'Hades II', platforms: [6], rating: 93 },
-]
-
-export const defaultEmulatorDataset: Readonly<EmulatorDataset> = /* @__PURE__ */ deepFreeze({
-    games: builtInGames,
-    covers: builtInCovers,
-    platforms: builtInPlatforms,
-})
-
-export const defaultEmulatorAliases: Readonly<Record<number, readonly string[]>> = /* @__PURE__ */ deepFreeze({
-    126459: ['val'],
-    114795: ['apex'],
-    191692: ['sf6'],
-    115: ['lol'],
-    125174: ['ow2'],
-    242408: ['cs2'],
-    119133: [],
-    279661: ['mhw', 'mh wilds'],
-    143613: ['spla3'],
-    121: ['mc'],
-    27789: ['vrc'],
-    386: ['ff14', 'ffxiv'],
-    115289: ['silksong'],
-    217590: [],
-    228530: ['hades 2'],
-})
-
-const FIELD_RELATION_TARGETS: Readonly<Record<string, Endpoint>> = {
-    as_child_relations: 'collection_relations',
-    as_parent_relations: 'collection_relations',
-    bundles: 'games',
-    child_collection: 'collections',
-    content_descriptions: 'age_rating_content_descriptions',
-    developed: 'games',
-    dlcs: 'games',
-    expanded_games: 'games',
-    expansions: 'games',
-    forks: 'games',
-    mug_shot: 'character_mug_shots',
-    organization: 'age_rating_organizations',
-    parent: 'companies',
-    parent_collection: 'collections',
-    parent_game: 'games',
-    ports: 'games',
-    published: 'games',
-    rating_category: 'age_rating_categories',
-    rating_content_descriptions: 'age_rating_content_descriptions_v2',
-    remakes: 'games',
-    remasters: 'games',
-    similar_games: 'games',
-    standalone_expansions: 'games',
-    status: 'release_date_statuses',
-    version_parent: 'games',
-    versions: 'platform_versions',
-    videos: 'game_videos',
+// A record's own field: a name every object inherits, such as `constructor`, has no value.
+function fieldOf(record: EntityRecord, field: string): unknown {
+    return Object.hasOwn(record, field) ? record[field] : undefined
 }
 
-const CONTEXT_RELATION_TARGETS: Readonly<Record<string, Readonly<Record<string, Endpoint>>>> = {
-    companies: { logo: 'company_logos', status: 'company_statuses' },
-    company_websites: { type: 'website_types' },
-    game_engines: { logo: 'game_engine_logos' },
-    platform_websites: { type: 'website_types' },
-    reports: { type: 'report_types' },
-    websites: { type: 'website_types' },
+function resolveRecord(value: unknown, targetIndex: TableIndex | undefined): EntityRecord | undefined {
+    return isRecord(value) ? value : typeof value === 'number' ? targetIndex?.get(value) : undefined
 }
 
-function resolveRelationEndpoint(
-    currentEndpoint: string,
-    field: string,
-    tables: ReadonlyMap<string, readonly EntityRecord[]>,
-): string | undefined {
-    const target = CONTEXT_RELATION_TARGETS[currentEndpoint]?.[field] ?? FIELD_RELATION_TARGETS[field]
-    if (target) return target
-    if (tables.has(field)) return field
-    if (tables.has(`${field}s`)) return `${field}s`
-    if (tables.has(`${field}es`)) return `${field}es`
-    if (field.endsWith('y') && tables.has(`${field.slice(0, -1)}ies`)) return `${field.slice(0, -1)}ies`
-    return undefined
+export const defaultEmulatorDataset: Readonly<EmulatorDataset> = /* @__PURE__ */ deepFreeze(rawEmulatorDataset)
+
+export const defaultEmulatorAliases: Readonly<Record<number, readonly string[]>> =
+    /* @__PURE__ */ deepFreeze(rawEmulatorAliases)
+
+function relatedEndpoint(endpoint: string | undefined, field: string, tables: Tables): string | undefined {
+    if (endpoint === undefined) return undefined
+    return (
+        relations.get(`${endpoint}.${field}`) ??
+        [field, `${field}s`, ...(field.endsWith('y') ? [`${field.slice(0, -1)}ies`] : [])].find((name) =>
+            tables.has(name),
+        )
+    )
 }
 
-function buildTables(
-    data: EmulatorDataset | undefined,
-    mode: 'merge' | 'replace',
-): {
-    tables: Map<string, readonly EntityRecord[]>
-    indexes: Map<string, TableIndex>
-} {
-    const indexes = new Map<string, Map<number, EntityRecord>>()
-
-    const ingest = (source: EmulatorDataset | undefined, cloneRecords: boolean): void => {
+function buildTables(data: EmulatorDataset | undefined, mode: 'merge' | 'replace'): Tables {
+    const tables = new Map<string, Map<number, TableRecord>>()
+    const ingest = (source: EmulatorDataset | undefined): void => {
         if (!source) return
         for (const [endpoint, records] of Object.entries(source)) {
             if (!Array.isArray(records)) continue
-            let byId = indexes.get(endpoint)
+            let byId = tables.get(endpoint)
             if (!byId) {
                 byId = new Map()
-                indexes.set(endpoint, byId)
+                tables.set(endpoint, byId)
             }
             for (const raw of records) {
                 if (!isRecord(raw) || typeof raw.id !== 'number') continue
+                const cloned = deepClone(raw)
                 // Map preserves first-seen key order while overwriting duplicate IDs in O(1).
-                byId.set(raw.id, cloneRecords ? deepClone(raw) : raw)
+                // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Verified `typeof raw.id === 'number'`.
+                byId.set(raw.id, cloned as TableRecord)
             }
         }
     }
-
-    if (mode === 'merge') ingest(defaultEmulatorDataset, false)
-    ingest(data, true)
-
-    const tables = new Map<string, readonly EntityRecord[]>()
-    for (const [endpoint, byId] of indexes) {
-        tables.set(endpoint, [...byId.values()])
-    }
-    return { tables, indexes }
+    if (mode === 'merge') ingest(defaultEmulatorDataset)
+    ingest(data)
+    return tables
 }
 
 function buildAliases(
     custom: Readonly<Record<number, readonly string[]>> | undefined,
     mode: 'merge' | 'replace',
-): Map<number, readonly string[]> {
-    const sets = new Map<number, Set<string>>()
+): Map<number, Set<string>> {
+    const aliases = new Map<number, Set<string>>()
     const add = (source: Readonly<Record<number, readonly string[]>> | undefined): void => {
         if (!source) return
         for (const [rawId, list] of Object.entries(source)) {
             const id = Number(rawId)
             if (!Number.isSafeInteger(id) || !Array.isArray(list)) continue
-            let current = sets.get(id)
-            if (!current) {
-                current = new Set()
-                sets.set(id, current)
-            }
-            for (const alias of list) {
-                if (typeof alias === 'string') current.add(alias)
-            }
+            const names = aliases.get(id) ?? new Set<string>()
+            aliases.set(id, names)
+            for (const alias of list) names.add(alias)
         }
     }
     if (mode === 'merge') add(defaultEmulatorAliases)
     add(custom)
-
-    const map = new Map<number, readonly string[]>()
-    for (const [id, set] of sets) {
-        if (set.size > 0) map.set(id, [...set])
-    }
-    return map
+    return aliases
 }
 
-function compilePath(
-    endpoint: string,
-    path: string,
-    tables: ReadonlyMap<string, readonly EntityRecord[]>,
-    indexes: ReadonlyMap<string, TableIndex>,
-): CompiledPath {
-    if (!path.includes('.')) {
-        return { singleSegment: path, steps: [] }
-    }
+function compilePath(endpoint: string, path: string, tables: Tables): CompiledPath {
     const segments = path.split('.')
-    const steps: CompiledPathStep[] = []
+    const field = segments.pop()!
+    const steps: { readonly field: string; readonly targetIndex: TableIndex | undefined }[] = []
     let currentEndpoint: string | undefined = endpoint
-    for (let index = 0; index < segments.length; index += 1) {
-        const segment = segments[index]!
-        const isLast = index === segments.length - 1
-        let targetIndex: TableIndex | undefined
-        if (!isLast && currentEndpoint !== undefined) {
-            const nextEndpoint = resolveRelationEndpoint(currentEndpoint, segment, tables)
-            targetIndex = nextEndpoint !== undefined ? indexes.get(nextEndpoint) : undefined
-            currentEndpoint = nextEndpoint
-        } else {
-            currentEndpoint = undefined
-        }
-        steps.push({ segment, targetIndex })
+    for (const segment of segments) {
+        const nextEndpoint = relatedEndpoint(currentEndpoint, segment, tables)
+        steps.push({
+            field: segment,
+            targetIndex: nextEndpoint !== undefined ? tables.get(nextEndpoint) : undefined,
+        })
+        currentEndpoint = nextEndpoint
     }
-    return { singleSegment: undefined, steps }
+    return { steps, field }
 }
 
-function resolveCompiledPathValues(record: EntityRecord, path: CompiledPath): unknown[] {
-    if (path.singleSegment !== undefined) {
-        const raw: unknown = record[path.singleSegment]
-        return raw === undefined ? [] : [raw]
-    }
-    const { steps } = path
-    const lastIndex = steps.length - 1
-    let currentValues: unknown[] = [record]
-
-    for (let index = 0; index <= lastIndex; index += 1) {
-        const step = steps[index]!
-        const isLast = index === lastIndex
-        const nextValues: unknown[] = []
-
-        for (const item of currentValues) {
-            if (!isRecord(item)) continue
-            const raw: unknown = item[step.segment]
-            if (isLast) {
-                if (raw !== undefined) nextValues.push(raw)
-                continue
-            }
-            if (Array.isArray(raw)) {
-                for (const element of raw) {
-                    if (isRecord(element)) nextValues.push(element)
-                    else if (typeof element === 'number') {
-                        const resolved = step.targetIndex?.get(element)
-                        if (resolved) nextValues.push(resolved)
-                    }
-                }
-            } else if (isRecord(raw)) {
-                nextValues.push(raw)
-            } else if (typeof raw === 'number') {
-                const resolved = step.targetIndex?.get(raw)
-                if (resolved) nextValues.push(resolved)
+function pathValues(record: EntityRecord, path: CompiledPath): unknown[] {
+    let records: EntityRecord[] = [record]
+    for (const step of path.steps) {
+        const next: EntityRecord[] = []
+        for (const current of records) {
+            const raw = fieldOf(current, step.field)
+            for (const item of Array.isArray(raw) ? raw : [raw]) {
+                const resolved = resolveRecord(item, step.targetIndex)
+                if (resolved) next.push(resolved)
             }
         }
-        if (nextValues.length === 0) return nextValues
-        currentValues = nextValues
+        records = next
     }
-    return currentValues
+    return records.flatMap((current) => {
+        const value = fieldOf(current, path.field)
+        return value === undefined ? [] : [value]
+    })
 }
 
-function resolveLeaves(record: EntityRecord, path: CompiledPath): unknown[] {
-    if (path.singleSegment !== undefined) {
-        const raw: unknown = record[path.singleSegment]
-        if (raw === undefined) return []
-        return Array.isArray(raw) ? raw : [raw]
-    }
-    const values = resolveCompiledPathValues(record, path)
-    const out: unknown[] = []
+const asId = (value: unknown): unknown => (isRecord(value) && typeof value.id === 'number' ? value.id : value)
+
+const itemsAt = (record: EntityRecord, path: CompiledPath): unknown[] =>
+    pathValues(record, path).flatMap((value) => (Array.isArray(value) ? value : [value]))
+
+const hasPresentValue = (record: EntityRecord, path: CompiledPath): boolean =>
+    pathValues(record, path).some((value) => value !== null)
+
+const someListed = (values: readonly unknown[], targets: ReadonlySet<unknown>): boolean =>
+    values.some((value) => targets.has(asId(value)))
+
+const noneListed = (values: readonly unknown[], targets: ReadonlySet<unknown>): boolean =>
+    values.every((value) => !targets.has(asId(value)))
+
+function allListedPresent(values: readonly unknown[], targets: ReadonlySet<unknown>): boolean {
+    const matched = new Set<unknown>()
     for (const value of values) {
-        if (Array.isArray(value)) {
-            for (const element of value) out.push(element)
-        } else {
-            out.push(value)
-        }
+        const normalized = asId(value)
+        if (targets.has(normalized)) matched.add(normalized)
     }
-    return out
+    return matched.size === targets.size
 }
 
-function normalizeLeaf(value: unknown, allowNumericEntityId: boolean): unknown {
-    if (allowNumericEntityId && isRecord(value) && typeof value.id === 'number') {
-        return value.id
-    }
-    return value
+const NUMERIC_COMPARATORS: Record<'>' | '>=' | '<' | '<=', (left: number, right: number) => boolean> = {
+    '>': (left, right) => left > right,
+    '>=': (left, right) => left >= right,
+    '<': (left, right) => left < right,
+    '<=': (left, right) => left <= right,
 }
 
-function isScalar(value: unknown): value is Scalar {
-    return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+const STRING_MATCHERS: Record<
+    'exact' | 'prefix' | 'postfix' | 'infix',
+    (candidate: string, needle: string) => boolean
+> = {
+    exact: (candidate, needle) => candidate === needle,
+    prefix: (candidate, needle) => candidate.startsWith(needle),
+    postfix: (candidate, needle) => candidate.endsWith(needle),
+    infix: (candidate, needle) => candidate.includes(needle),
 }
 
-function hasPresentField(record: EntityRecord, path: CompiledPath): boolean {
-    const values = resolveCompiledPathValues(record, path)
-    return values.some((value) => value !== undefined && value !== null)
-}
-
-function compilePredicate(
-    endpoint: string,
-    ast: PredicateAst,
-    tables: ReadonlyMap<string, readonly EntityRecord[]>,
-    indexes: ReadonlyMap<string, TableIndex>,
-): (record: EntityRecord) => boolean {
+function compilePredicate(endpoint: string, ast: PredicateAst, tables: Tables): (record: EntityRecord) => boolean {
     switch (ast.kind) {
         case 'const': {
             const result = ast.value
@@ -439,304 +248,183 @@ function compilePredicate(
         case 'and':
         case 'or': {
             const isAnd = ast.kind === 'and'
-            const children = ast.children.map((child) => compilePredicate(endpoint, child, tables, indexes))
-            return (record) => {
-                for (const fn of children) {
-                    const matched = fn(record)
-                    if (isAnd ? !matched : matched) return !isAnd
-                }
-                return isAnd
-            }
+            const children = ast.children.map((child) => compilePredicate(endpoint, child, tables))
+            return (record) => (isAnd ? children.every((fn) => fn(record)) : children.some((fn) => fn(record)))
         }
         case 'isNull':
         case 'isNotNull': {
             const wantNull = ast.kind === 'isNull'
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            if (path.singleSegment !== undefined) {
-                const segment = path.singleSegment
-                return (record) => {
-                    const isEmpty = record[segment] === undefined || record[segment] === null
-                    return wantNull ? isEmpty : !isEmpty
-                }
-            }
+            const path = compilePath(endpoint, ast.path, tables)
             return (record) => {
-                const present = hasPresentField(record, path)
+                const present = hasPresentValue(record, path)
                 return wantNull ? !present : present
             }
         }
         case 'compare': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const target = ast.value
-            const allowNumericId = typeof target === 'number'
-            if (ast.op === '=') {
-                return (record) =>
-                    resolveLeaves(record, path).some((value) => normalizeLeaf(value, allowNumericId) === target)
-            }
-            if (ast.op === '!=') {
-                return (record) => {
-                    const leaves = resolveLeaves(record, path)
-                    return (
-                        leaves.length > 0 &&
-                        leaves.every(
-                            (value) =>
-                                value !== undefined &&
-                                value !== null &&
-                                normalizeLeaf(value, allowNumericId) !== target,
-                        )
-                    )
+            const path = compilePath(endpoint, ast.path, tables)
+            switch (ast.op) {
+                case '=': {
+                    const target = ast.value
+                    return (record) => itemsAt(record, path).some((value) => asId(value) === target)
+                }
+                case '!=': {
+                    const target = ast.value
+                    return (record) => {
+                        const items = itemsAt(record, path)
+                        return items.length > 0 && items.every((value) => value !== null && asId(value) !== target)
+                    }
                 }
             }
-            if (typeof target !== 'number') return () => false
-            const op = ast.op
+            const compareNumbers = NUMERIC_COMPARATORS[ast.op]
+            const target = ast.value
             return (record) =>
-                resolveLeaves(record, path).some((value) => {
-                    const n = normalizeLeaf(value, true)
-                    if (typeof n !== 'number') return false
-                    return op === '>' ? n > target : op === '>=' ? n >= target : op === '<' ? n < target : n <= target
+                itemsAt(record, path).some((value) => {
+                    const candidate = asId(value)
+                    return typeof candidate === 'number' && compareNumbers(candidate, target)
                 })
         }
         case 'in':
         case 'arrayOverlaps': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const targetSet = new Set<Scalar>(ast.values)
-            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
-            return (record) =>
-                resolveLeaves(record, path).some((value) => {
-                    const normalized = normalizeLeaf(value, hasNumericTarget)
-                    return isScalar(normalized) && targetSet.has(normalized)
-                })
+            const path = compilePath(endpoint, ast.path, tables)
+            const targets = new Set<unknown>(ast.values)
+            return (record) => someListed(itemsAt(record, path), targets)
         }
         case 'notIn': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const targetSet = new Set<Scalar>(ast.values)
-            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
+            const path = compilePath(endpoint, ast.path, tables)
+            const targets = new Set<unknown>(ast.values)
             return (record) => {
-                const leaves = resolveLeaves(record, path)
-                return (
-                    leaves.length > 0 &&
-                    leaves.every((value) => {
-                        if (value === undefined || value === null) return false
-                        const normalized = normalizeLeaf(value, hasNumericTarget)
-                        return !isScalar(normalized) || !targetSet.has(normalized)
-                    })
-                )
+                const items = itemsAt(record, path)
+                return items.length > 0 && items.every((value) => value !== null && !targets.has(asId(value)))
             }
         }
         case 'arrayContains':
         case 'arrayNotContains': {
             const negate = ast.kind === 'arrayNotContains'
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const targetSet = new Set<Scalar>(ast.values)
-            const requiredCount = targetSet.size
-            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
-            return (record) => {
-                if (negate && !hasPresentField(record, path)) return false
-                const leaves = resolveLeaves(record, path)
-                if (leaves.length < requiredCount) return negate
-                const matched = new Set<Scalar>()
-                for (const value of leaves) {
-                    const normalized = normalizeLeaf(value, hasNumericTarget)
-                    if (isScalar(normalized) && targetSet.has(normalized)) {
-                        matched.add(normalized)
-                        if (matched.size === requiredCount) return !negate
-                    }
-                }
-                return negate
-            }
+            const path = compilePath(endpoint, ast.path, tables)
+            const targets = new Set<unknown>(ast.values)
+            return (record) =>
+                negate
+                    ? hasPresentValue(record, path) && !allListedPresent(itemsAt(record, path), targets)
+                    : allListedPresent(itemsAt(record, path), targets)
         }
         case 'arrayNotOverlaps': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const targetSet = new Set<Scalar>(ast.values)
-            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
-            return (record) => {
-                if (!hasPresentField(record, path)) return false
-                return resolveLeaves(record, path).every((value) => {
-                    const normalized = normalizeLeaf(value, hasNumericTarget)
-                    return !isScalar(normalized) || !targetSet.has(normalized)
-                })
-            }
+            const path = compilePath(endpoint, ast.path, tables)
+            const targets = new Set<unknown>(ast.values)
+            return (record) => hasPresentValue(record, path) && noneListed(itemsAt(record, path), targets)
         }
         case 'arrayEquals': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const targetSet = new Set<Scalar>(ast.values)
-            const hasNumericTarget = ast.values.some((value) => typeof value === 'number')
+            const path = compilePath(endpoint, ast.path, tables)
+            const targets = new Set<unknown>(ast.values)
             return (record) => {
-                const leaves = resolveLeaves(record, path)
-                if (leaves.length === 0) return false
-                const actualSet = new Set<Scalar>()
-                for (const value of leaves) {
-                    const normalized = normalizeLeaf(value, hasNumericTarget)
-                    if (!isScalar(normalized) || !targetSet.has(normalized)) return false
-                    actualSet.add(normalized)
-                }
-                return actualSet.size === targetSet.size
+                const actual = new Set(itemsAt(record, path).map(asId))
+                return actual.size === targets.size && [...actual].every((value) => targets.has(value))
             }
         }
-        case 'stringMatch': {
-            const path = compilePath(endpoint, ast.path, tables, indexes)
-            const needle = ast.caseSensitive ? ast.value : ast.value.toLowerCase()
-            return (record) =>
-                resolveLeaves(record, path).some((value) => {
-                    if (typeof value !== 'string') return false
-                    const candidate = ast.caseSensitive ? value : value.toLowerCase()
-                    return ast.mode === 'exact'
-                        ? candidate === needle
-                        : ast.mode === 'prefix'
-                          ? candidate.startsWith(needle)
-                          : ast.mode === 'postfix'
-                            ? candidate.endsWith(needle)
-                            : candidate.includes(needle)
-                })
-        }
-        default:
-            return () => false
     }
+    const path = compilePath(endpoint, ast.path, tables)
+    const needle = ast.caseSensitive ? ast.value : ast.value.toLowerCase()
+    const matchesText = STRING_MATCHERS[ast.mode]
+    return (record) =>
+        itemsAt(record, path).some(
+            (value) =>
+                typeof value === 'string' && matchesText(ast.caseSensitive ? value : value.toLowerCase(), needle),
+        )
 }
 
 function searchScore(candidate: string, needle: string): number {
     const normalized = candidate.trim().toLowerCase()
-    if (normalized.length === 0) return Number.POSITIVE_INFINITY
     if (normalized === needle) return 0
     if (normalized.startsWith(needle)) return 1
-    let from = 0
-    let hasSubstring = false
-    for (;;) {
-        const index = normalized.indexOf(needle, from)
-        if (index === -1) break
-        hasSubstring = true
-        if (index > 0 && /[\s\-_:/.,]/.test(normalized[index - 1]!)) {
-            return 2
-        }
-        from = index + 1
+    for (const separator of normalized.matchAll(WORD_SEPARATOR)) {
+        if (normalized.startsWith(needle, separator.index + 1)) return 2
     }
-    return hasSubstring ? 3 : Number.POSITIVE_INFINITY
+    return normalized.includes(needle) ? 3 : Number.POSITIVE_INFINITY
 }
 
-function filterAndRankBySearch(
-    rows: readonly EntityRecord[],
+function searchRows(
+    rows: Iterable<TableRecord>,
     searchText: string,
-    aliases: ReadonlyMap<number, readonly string[]> | undefined,
-): EntityRecord[] {
+    aliases?: ReadonlyMap<number, ReadonlySet<string>>,
+): TableRecord[] {
     const needle = searchText.trim().toLowerCase()
     if (needle.length === 0) return []
-    const ranked: { record: EntityRecord; score: number; id: number }[] = []
+    const ranked: { record: TableRecord; score: number }[] = []
     for (const record of rows) {
         let best = Number.POSITIVE_INFINITY
-        if (typeof record.name === 'string') {
-            const score = searchScore(record.name, needle)
-            if (score < best) best = score
-        }
-        if (best > 0 && typeof record.slug === 'string') {
-            const score = searchScore(record.slug, needle)
-            if (score < best) best = score
-        }
-        if (best > 0 && typeof record.alternative_name === 'string') {
-            const score = searchScore(record.alternative_name, needle)
-            if (score < best) best = score
-        }
-        const id = typeof record.id === 'number' ? record.id : 0
-        if (best > 0) {
-            const recordAliases = aliases?.get(id)
-            if (recordAliases) {
-                for (const alias of recordAliases) {
-                    const score = searchScore(alias, needle)
-                    if (score < best) {
-                        best = score
-                        if (best === 0) break
-                    }
-                }
-            }
+        for (const candidate of [
+            record.name,
+            record.slug,
+            record.alternative_name,
+            ...(aliases?.get(record.id) ?? []),
+        ]) {
+            if (typeof candidate !== 'string') continue
+            best = Math.min(best, searchScore(candidate, needle))
         }
         if (Number.isFinite(best)) {
-            ranked.push({ record, score: best, id })
+            ranked.push({ record, score: best })
         }
     }
-    ranked.sort((a, b) => (a.score !== b.score ? a.score - b.score : a.id - b.id))
+    ranked.sort((a, b) => a.score - b.score || a.record.id - b.record.id)
     return ranked.map((entry) => entry.record)
 }
 
-function extractSortKey(record: EntityRecord, path: CompiledPath, direction: 'asc' | 'desc'): Scalar | undefined {
-    const leaves = resolveLeaves(record, path)
-    let firstScalar: Scalar | undefined
-    let numericBest: number | undefined
+function sortKey(record: EntityRecord, path: CompiledPath, direction: 'asc' | 'desc'): Scalar | undefined {
+    let first: Scalar | undefined
+    let extrema: number | undefined
     let allNumbers = true
-    let count = 0
-
-    for (const value of leaves) {
+    for (const value of itemsAt(record, path)) {
         if (typeof value === 'number') {
             if (!Number.isFinite(value)) continue
-            count += 1
-            if (firstScalar === undefined) firstScalar = value
-            if (numericBest === undefined) {
-                numericBest = value
-            } else if (direction === 'asc' ? value < numericBest : value > numericBest) {
-                numericBest = value
-            }
+            if (first === undefined) first = value
+            extrema =
+                extrema === undefined
+                    ? value
+                    : direction === 'asc'
+                      ? Math.min(extrema, value)
+                      : Math.max(extrema, value)
         } else if (typeof value === 'string' || typeof value === 'boolean') {
-            count += 1
             allNumbers = false
-            if (firstScalar === undefined) firstScalar = value
+            if (first === undefined) first = value
         }
     }
-    if (count === 0) return undefined
-    if (allNumbers && numericBest !== undefined) return numericBest
-    return firstScalar
+    return allNumbers && extrema !== undefined ? extrema : first
 }
 
-function sortRows(
-    rows: readonly EntityRecord[],
-    endpoint: string,
-    order: OrderAst,
-    tables: ReadonlyMap<string, readonly EntityRecord[]>,
-    indexes: ReadonlyMap<string, TableIndex>,
-): EntityRecord[] {
-    const compiledPath = compilePath(endpoint, order.path, tables, indexes)
-    const factor = order.direction === 'asc' ? 1 : -1
-    const decorated = rows.map((record) => ({
-        record,
-        key: extractSortKey(record, compiledPath, order.direction),
-    }))
-    decorated.sort((a, b) => {
-        if (a.key === undefined && b.key === undefined) return 0
-        if (a.key === undefined) return 1
-        if (b.key === undefined) return -1
-        if (typeof a.key === 'number' && typeof b.key === 'number') {
-            return (a.key - b.key) * factor
-        }
-        if (typeof a.key === 'boolean' && typeof b.key === 'boolean') {
-            return (Number(a.key) - Number(b.key)) * factor
-        }
-        const left = String(a.key)
-        const right = String(b.key)
-        if (left === right) return 0
-        return (left < right ? -1 : 1) * factor
-    })
+function compareKeys(left: Scalar | undefined, right: Scalar | undefined, sign: number): number {
+    if (left === undefined || right === undefined) {
+        return Number(left === undefined) - Number(right === undefined)
+    }
+    if (typeof left === 'number' && typeof right === 'number') {
+        return (left - right) * sign
+    }
+    const a = String(left)
+    const b = String(right)
+    return (a < b ? -1 : a > b ? 1 : 0) * sign
+}
+
+function sortRows(rows: readonly TableRecord[], endpoint: string, order: OrderAst, tables: Tables): TableRecord[] {
+    const path = compilePath(endpoint, order.path, tables)
+    const sign = order.direction === 'asc' ? 1 : -1
+    const decorated = rows.map((record) => ({ record, key: sortKey(record, path, order.direction) }))
+    decorated.sort((a, b) => compareKeys(a.key, b.key, sign))
     return decorated.map((entry) => entry.record)
 }
 
-function buildProjectionTree(
-    endpoint: string,
-    fields: readonly string[],
-    tables: ReadonlyMap<string, readonly EntityRecord[]>,
-    indexes: ReadonlyMap<string, TableIndex>,
-): ProjectionNode {
-    const root: ProjectionNode = { wildcard: false, endpoint, targetIndex: undefined, children: new Map() }
+function projectionOf(endpoint: string, fields: readonly string[], tables: Tables): ProjectionNode {
+    const root: ProjectionNode = { endpoint, children: new Map() }
     for (const path of fields) {
-        const segments = path.split('.')
         let node = root
-        for (const segment of segments) {
+        for (const segment of path.split('.')) {
             if (segment === '*') {
                 node.wildcard = true
                 break
             }
             let child = node.children.get(segment)
             if (!child) {
-                const targetEndpoint =
-                    node.endpoint !== undefined ? resolveRelationEndpoint(node.endpoint, segment, tables) : undefined
+                const targetEndpoint = relatedEndpoint(node.endpoint, segment, tables)
                 child = {
-                    wildcard: false,
                     endpoint: targetEndpoint,
-                    targetIndex: targetEndpoint !== undefined ? indexes.get(targetEndpoint) : undefined,
+                    targetIndex: targetEndpoint !== undefined ? tables.get(targetEndpoint) : undefined,
                     children: new Map(),
                 }
                 node.children.set(segment, child)
@@ -747,62 +435,10 @@ function buildProjectionTree(
     return root
 }
 
-function collapseUnexpandedValue(value: unknown): unknown {
-    if (Array.isArray(value)) {
-        return value.map((item: unknown) => (isRecord(item) && typeof item.id === 'number' ? item.id : deepClone(item)))
-    }
-    if (isRecord(value) && typeof value.id === 'number') {
-        return value.id
-    }
-    return deepClone(value)
-}
+const idOrCopy = (value: unknown): unknown =>
+    isRecord(value) && typeof value.id === 'number' ? value.id : deepClone(value)
 
-interface ExclusionNode {
-    excluded: boolean
-    readonly children: Map<string, ExclusionNode>
-}
-
-function buildExclusionTree(paths: readonly string[] | undefined): ExclusionNode | undefined {
-    if (!paths || paths.length === 0) return undefined
-    const root: ExclusionNode = { excluded: false, children: new Map() }
-    for (const rawPath of paths) {
-        const segments = rawPath.split('.')
-        let node = root
-        for (let i = 0; i < segments.length; i++) {
-            const segment = segments[i]!
-            let child = node.children.get(segment)
-            if (!child) {
-                child = { excluded: false, children: new Map() }
-                node.children.set(segment, child)
-            }
-            if (i === segments.length - 1) {
-                child.excluded = true
-            }
-            node = child
-        }
-    }
-    return root
-}
-
-function applyExclusions(entity: EntityRecord, exclusion: ExclusionNode): EntityRecord {
-    const out: EntityRecord = {}
-    for (const [key, value] of Object.entries(entity)) {
-        const child = exclusion.children.get(key)
-        if (child?.excluded) continue
-        if (child && child.children.size > 0) {
-            if (Array.isArray(value)) {
-                out[key] = value.map((item: unknown) => (isRecord(item) ? applyExclusions(item, child) : item))
-                continue
-            }
-            if (isRecord(value)) {
-                out[key] = applyExclusions(value, child)
-                continue
-            }
-        }
-        out[key] = value
-    }
-    return out
-}
+const collapse = (value: unknown): unknown => (Array.isArray(value) ? value.map(idOrCopy) : idOrCopy(value))
 
 function projectEntity(record: EntityRecord, node: ProjectionNode): EntityRecord {
     const out: EntityRecord = {}
@@ -811,58 +447,78 @@ function projectEntity(record: EntityRecord, node: ProjectionNode): EntityRecord
     }
     if (node.wildcard) {
         for (const [key, value] of Object.entries(record)) {
-            if (value === undefined || value === null) continue
-            const child = node.children.get(key)
-            if (child && (child.wildcard || child.children.size > 0)) continue
-            out[key] = collapseUnexpandedValue(value)
+            if (value === undefined || value === null || node.children.has(key)) continue
+            out[key] = collapse(value)
         }
     }
     for (const [key, child] of node.children) {
-        const raw: unknown = record[key]
+        const raw = fieldOf(record, key)
         if (raw === undefined || raw === null) continue
-        const expand = child.wildcard || child.children.size > 0
-        if (!expand) {
-            out[key] = collapseUnexpandedValue(raw)
+        if (!child.wildcard && child.children.size === 0) {
+            out[key] = collapse(raw)
             continue
         }
         if (Array.isArray(raw)) {
             const expanded: EntityRecord[] = []
             for (const element of raw) {
-                if (isRecord(element)) {
-                    expanded.push(projectEntity(element, child))
-                } else if (typeof element === 'number') {
-                    const resolved = child.targetIndex?.get(element)
-                    if (resolved) expanded.push(projectEntity(resolved, child))
-                }
+                const resolved = resolveRecord(element, child.targetIndex)
+                if (resolved) expanded.push(projectEntity(resolved, child))
             }
             out[key] = expanded
-        } else if (isRecord(raw)) {
-            out[key] = projectEntity(raw, child)
-        } else if (typeof raw === 'number') {
-            const resolved = child.targetIndex?.get(raw)
+        } else {
+            const resolved = resolveRecord(raw, child.targetIndex)
             if (resolved) out[key] = projectEntity(resolved, child)
         }
     }
     return out
 }
 
+function exclusionOf(paths: readonly string[] | undefined): ExclusionMap | undefined {
+    if (!paths || paths.length === 0) return undefined
+    const root: ExclusionMap = new Map()
+    for (const path of paths) {
+        let children = root
+        let node: ExclusionNode | undefined
+        for (const segment of path.split('.')) {
+            node = children.get(segment)
+            if (!node) {
+                node = { children: new Map() }
+                children.set(segment, node)
+            }
+            children = node.children
+        }
+        node!.excluded = true
+    }
+    return root
+}
+
+function applyExclusions(entity: EntityRecord, excluded: ExclusionMap): EntityRecord {
+    const out: EntityRecord = {}
+    for (const [key, value] of Object.entries(entity)) {
+        const child = excluded.get(key)
+        if (child?.excluded) continue
+        if (child) {
+            if (Array.isArray(value)) {
+                out[key] = value.map((item: unknown) => (isRecord(item) ? applyExclusions(item, child.children) : item))
+                continue
+            }
+            if (isRecord(value)) {
+                out[key] = applyExclusions(value, child.children)
+                continue
+            }
+        }
+        out[key] = value
+    }
+    return out
+}
+
+// Resolves after `ms`, or as soon as `signal` aborts; either way its timer is gone once it resolves.
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
-    if (ms <= 0) return Promise.resolve()
-    return new Promise((resolve) => {
-        if (signal.aborted) {
-            resolve()
-            return
-        }
-        const onAbort = () => {
-            clearTimeout(timer)
-            resolve()
-        }
-        const timer = setTimeout(() => {
-            signal.removeEventListener('abort', onAbort)
-            resolve()
-        }, ms)
-        signal.addEventListener('abort', onAbort, { once: true })
-    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    return new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, ms)
+        signal.addEventListener('abort', () => resolve())
+    }).finally(() => clearTimeout(timer))
 }
 
 /**
@@ -870,75 +526,79 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * Requires no Twitch credentials and performs no network requests.
  */
 export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmulator {
+    if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+        throw new TypeError('emulator options must be an object.')
+    }
     const mode = options.mode ?? 'merge'
     if (mode !== 'merge' && mode !== 'replace') {
         throw new TypeError("emulator mode must be 'merge' or 'replace'.")
     }
     const delayMs = options.delayMs ?? 0
-    if (typeof delayMs !== 'number' || !Number.isFinite(delayMs) || delayMs < 0 || delayMs > 2_147_483_647) {
+    if (!Number.isFinite(delayMs) || delayMs < 0 || delayMs > 2_147_483_647) {
         throw new TypeError('delayMs must be a non-negative finite number no greater than 2147483647.')
     }
     if (options.onQuery !== undefined && typeof options.onQuery !== 'function') {
         throw new TypeError('onQuery must be a function.')
     }
     const { onQuery } = options
-    const { tables, indexes } = buildTables(options.data, mode)
+    const tables = buildTables(options.data, mode)
     const aliases = buildAliases(options.aliases, mode)
 
-    const filterRows = (source: readonly EntityRecord[], subPlan: QueryPlan): readonly EntityRecord[] => {
-        let rows: readonly EntityRecord[] = source
-        if (subPlan.search !== undefined) {
-            rows = filterAndRankBySearch(rows, subPlan.search, subPlan.endpoint === 'games' ? aliases : undefined)
-        }
-        if (subPlan.where !== undefined) {
-            const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables, indexes)
-            rows = rows.filter(matches)
-        }
-        return rows
-    }
-
-    const evaluatePlan = (subPlan: QueryPlan): unknown => {
+    const prepareTable = (subPlan: QueryPlan): TableIndex | undefined => {
         if (subPlan.search !== undefined && subPlan.orderBy !== undefined) {
             throw new TypeError('IGDB does not allow combining search() with orderBy().')
         }
-        const source = tables.get(subPlan.endpoint)
-        if (subPlan.mode === 'count') {
-            return { count: !source || source.length === 0 ? 0 : filterRows(source, subPlan).length }
+        return tables.get(subPlan.endpoint)
+    }
+
+    const searchAndFilter = (table: TableIndex, subPlan: QueryPlan, search: string): readonly TableRecord[] => {
+        const ranked = searchRows(table.values(), search, subPlan.endpoint === 'games' ? aliases : undefined)
+        return subPlan.where ? ranked.filter(compilePredicate(subPlan.endpoint, subPlan.where, tables)) : ranked
+    }
+
+    const evaluateCount = (subPlan: QueryPlan, table: TableIndex | undefined): { readonly count: number } => {
+        if (!table) return { count: 0 }
+        if (subPlan.search !== undefined) {
+            return { count: searchAndFilter(table, subPlan, subPlan.search).length }
         }
+        if (!subPlan.where) return { count: table.size }
+        const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables)
+        let count = 0
+        for (const record of table.values()) {
+            if (matches(record)) count += 1
+        }
+        return { count }
+    }
+
+    const evaluateQuery = (subPlan: QueryPlan, table: TableIndex | undefined): readonly EntityRecord[] => {
+        if (!table) return []
         const offset = subPlan.offset ?? 0
         const limit = subPlan.limit ?? 10
-        if (!source || source.length === 0 || offset >= source.length) {
-            return []
-        }
-        let page: readonly EntityRecord[]
-        if (subPlan.search === undefined && subPlan.orderBy === undefined) {
-            if (subPlan.where === undefined) {
-                page = source.slice(offset, offset + limit)
-            } else {
-                const matches = compilePredicate(subPlan.endpoint, subPlan.where, tables, indexes)
-                const collected: EntityRecord[] = []
-                let skipped = 0
-                for (const record of source) {
-                    if (!matches(record)) continue
-                    if (skipped < offset) {
-                        skipped += 1
-                        continue
-                    }
-                    collected.push(record)
-                    if (collected.length >= limit) break
-                }
-                page = collected
-            }
+        let page: readonly TableRecord[]
+        if (subPlan.search !== undefined) {
+            page = searchAndFilter(table, subPlan, subPlan.search).slice(offset, offset + limit)
+        } else if (subPlan.orderBy !== undefined) {
+            const rows = subPlan.where
+                ? [...table.values()].filter(compilePredicate(subPlan.endpoint, subPlan.where, tables))
+                : [...table.values()]
+            page = sortRows(rows, subPlan.endpoint, subPlan.orderBy, tables).slice(offset, offset + limit)
         } else {
-            let rows = filterRows(source, subPlan)
-            if (subPlan.orderBy !== undefined) {
-                rows = sortRows(rows, subPlan.endpoint, subPlan.orderBy, tables, indexes)
+            const matches = subPlan.where ? compilePredicate(subPlan.endpoint, subPlan.where, tables) : undefined
+            const collected: TableRecord[] = []
+            let skipped = 0
+            for (const record of table.values()) {
+                if (matches && !matches(record)) continue
+                if (skipped < offset) {
+                    skipped += 1
+                    continue
+                }
+                collected.push(record)
+                if (collected.length >= limit) break
             }
-            page = rows.slice(offset, offset + limit)
+            page = collected
         }
-        if (page.length === 0) return []
-        const projection = buildProjectionTree(subPlan.endpoint, subPlan.fields, tables, indexes)
-        const exclusion = buildExclusionTree(subPlan.exclude)
+        const projection = projectionOf(subPlan.endpoint, subPlan.fields, tables)
+        const exclusion = exclusionOf(subPlan.exclude)
         return page.map((record) => {
             const projected = projectEntity(record, projection)
             return exclusion ? applyExclusions(projected, exclusion) : projected
@@ -954,7 +614,7 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
         if (delayMs > 0) {
             await sleep(delayMs, signal)
         }
-        if (signal.aborted) return []
+        signal.throwIfAborted()
         if (onQuery) {
             const queryMode = plan.mode ?? 'query'
             const endpoint: IgdbEmulatorQueryContext['endpoint'] =
@@ -969,19 +629,16 @@ export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmula
                     : { endpoint, mode: queryMode, query, options: requestOptions }
             await onQuery(context)
         }
-        if (signal.aborted) return []
-
-        if (plan.mode === 'multiquery' && plan.multiquery !== undefined) {
+        if (plan.multiquery !== undefined) {
             return plan.multiquery.map(({ name, plan: subPlan }) => {
-                const value = evaluatePlan(subPlan)
-                if (subPlan.mode === 'count') {
-                    const count = isRecord(value) && typeof value.count === 'number' ? value.count : 0
-                    return { name, count }
-                }
-                return { name, result: value }
+                const table = prepareTable(subPlan)
+                return subPlan.mode === 'count'
+                    ? { name, ...evaluateCount(subPlan, table) }
+                    : { name, result: evaluateQuery(subPlan, table) }
             })
         }
-        return evaluatePlan(plan)
+        const table = prepareTable(plan)
+        return plan.mode === 'count' ? evaluateCount(plan, table) : evaluateQuery(plan, table)
     }
 
     const adapter = Object.freeze({ [EMULATOR_TRANSPORT]: execute })

@@ -47,6 +47,12 @@ export type VerifyWebhookResult =
 const DEFAULT_MAX_BODY_BYTES = 1_048_576
 const ENDPOINT_PATTERN = /^[a-z][a-z0-9_]*$/
 const POSITIVE_INT_STRING = /^[1-9]\d*$/
+const TEXT_DECODER = /* @__PURE__ */ new TextDecoder()
+const TEXT_ENCODER = /* @__PURE__ */ new TextEncoder()
+
+function isSafeInt(value: unknown): value is number {
+    return Number.isSafeInteger(value)
+}
 
 /**
  * Constant-time comparison between the incoming `X-Secret` header and the expected webhook secret.
@@ -58,14 +64,12 @@ const POSITIVE_INT_STRING = /^[1-9]\d*$/
  * @see https://api-docs.igdb.com/#webhooks
  */
 export function verifyWebhookSecret(received: string | null | undefined, expected: string): boolean {
-    if (typeof received !== 'string' || typeof expected !== 'string' || expected.trim().length === 0) {
+    if (typeof received !== 'string' || typeof expected !== 'string' || expected.trim() === '') {
         return false
     }
     let diff = received.length ^ expected.length
-    const receivedLen = received.length
     for (let i = 0; i < expected.length; i += 1) {
-        const a = receivedLen > 0 ? received.charCodeAt(i % receivedLen) : 0
-        diff |= a ^ expected.charCodeAt(i)
+        diff |= received.charCodeAt(i) ^ expected.charCodeAt(i)
     }
     return diff === 0
 }
@@ -73,59 +77,63 @@ export function verifyWebhookSecret(received: string | null | undefined, expecte
 async function readBoundedJson(request: WebhookRequest, maxBodyBytes: number): Promise<unknown> {
     const contentLength = request.headers.get('content-length')
     if (contentLength !== null) {
-        const parsedLength = Number(contentLength.trim())
+        const parsedLength = Number(contentLength)
         if (Number.isFinite(parsedLength) && parsedLength > maxBodyBytes) {
-            void request.body?.cancel().catch(() => {})
-            throw new RangeError('Webhook body exceeds maxBodyBytes.')
-        }
-    }
-
-    if (request.body && typeof request.body.getReader === 'function') {
-        const reader = request.body.getReader()
-        const chunks: Uint8Array[] = []
-        let total = 0
-        try {
-            for (;;) {
-                // oxlint-disable-next-line no-await-in-loop -- Streaming body chunks sequentially to enforce byte cap.
-                const { done, value } = await reader.read()
-                if (done) break
-                total += value.byteLength
-                if (total > maxBodyBytes) {
-                    void reader.cancel().catch(() => {})
-                    throw new RangeError('Webhook body exceeds maxBodyBytes.')
-                }
-                chunks.push(value)
+            if (typeof request.body?.cancel === 'function') {
+                void request.body.cancel().catch(() => {})
             }
-        } finally {
-            reader.releaseLock()
+            return undefined
         }
-        const merged = new Uint8Array(total)
-        let offset = 0
-        for (const chunk of chunks) {
-            merged.set(chunk, offset)
-            offset += chunk.byteLength
-        }
-        return JSON.parse(new TextDecoder().decode(merged))
     }
 
-    if (typeof request.text === 'function') {
-        const text = await request.text()
-        if (new TextEncoder().encode(text).byteLength > maxBodyBytes) {
-            throw new RangeError('Webhook body exceeds maxBodyBytes.')
+    try {
+        if (request.body && typeof request.body.getReader === 'function') {
+            const reader = request.body.getReader()
+            const chunks: Uint8Array[] = []
+            let total = 0
+            try {
+                for (;;) {
+                    // oxlint-disable-next-line no-await-in-loop -- Streaming body chunks sequentially to enforce byte cap.
+                    const { done, value } = await reader.read()
+                    if (done) break
+                    total += value.byteLength
+                    if (total > maxBodyBytes) {
+                        void reader.cancel().catch(() => {})
+                        return undefined
+                    }
+                    chunks.push(value)
+                }
+            } finally {
+                reader.releaseLock()
+            }
+            const merged = new Uint8Array(total)
+            let offset = 0
+            for (const chunk of chunks) {
+                merged.set(chunk, offset)
+                offset += chunk.byteLength
+            }
+            return JSON.parse(TEXT_DECODER.decode(merged))
         }
-        return JSON.parse(text)
-    }
 
-    return await request.json()
+        if (typeof request.text === 'function') {
+            const text = await request.text()
+            if (TEXT_ENCODER.encode(text).byteLength > maxBodyBytes) {
+                return undefined
+            }
+            return JSON.parse(text)
+        }
+
+        return await request.json()
+    } catch {
+        return undefined
+    }
 }
 
 function parseDeleteId(value: unknown): number | undefined {
-    if (typeof value === 'number') {
-        return Number.isSafeInteger(value) && value >= 1 ? value : undefined
-    }
+    if (isSafeInt(value)) return value >= 1 ? value : undefined
     if (typeof value === 'string' && POSITIVE_INT_STRING.test(value)) {
         const parsed = Number(value)
-        return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined
+        return Number.isSafeInteger(parsed) ? parsed : undefined
     }
     return undefined
 }
@@ -156,16 +164,10 @@ export async function verifyWebhookRequest(
         throw new TypeError('verifyWebhookRequest() requires an options object.')
     }
     const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES
-    if (typeof maxBodyBytes !== 'number' || !Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 1) {
+    if (!isSafeInt(maxBodyBytes) || maxBodyBytes < 1) {
         throw new TypeError('maxBodyBytes must be a positive safe integer.')
     }
-    if (
-        typeof request !== 'object' ||
-        request === null ||
-        typeof request.headers !== 'object' ||
-        request.headers === null ||
-        typeof request.headers.get !== 'function'
-    ) {
+    if (typeof request !== 'object' || typeof request?.headers?.get !== 'function') {
         return { ok: false, reason: 'INVALID_HEADERS' }
     }
     if (request.method !== undefined && request.method.toUpperCase() !== 'POST') {
@@ -186,12 +188,7 @@ export async function verifyWebhookRequest(
     ) {
         return { ok: false, reason: 'INVALID_HEADERS' }
     }
-    let parsed: unknown
-    try {
-        parsed = await readBoundedJson(request, maxBodyBytes)
-    } catch {
-        return { ok: false, reason: 'INVALID_BODY' }
-    }
+    const parsed = await readBoundedJson(request, maxBodyBytes)
     if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
         return { ok: false, reason: 'INVALID_BODY' }
     }

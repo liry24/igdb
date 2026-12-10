@@ -88,15 +88,22 @@ interface ClientInternals {
 }
 
 const CLIENT_INTERNALS: symbol = /* @__PURE__ */ Symbol.for('@liry24/igdb/client-internals')
-const VALID_METHODS: ReadonlySet<string> = /* @__PURE__ */ new Set(['create', 'update', 'delete'])
+const EMPTY_INIT = {} as const
+// oxlint-disable-next-line no-control-regex -- Intentionally rejecting C0 control characters and DEL in webhook URLs and secrets.
+const CONTROL_CHAR_PATTERN = /[\u0000-\u001f\u007f]/
+
+function isSafeInt(value: unknown): value is number {
+    return Number.isSafeInteger(value)
+}
 
 function typeError(message: string): never {
     throw new TypeError(message)
 }
 
+// createIgdbClient() attaches its internals under a global symbol, so copies of the package bundled apart share clients.
+// Object() takes any value, so everything that carries no internals reaches the one TypeError below.
 function resolveClientInternals(client: IgdbClient): ClientInternals {
-    const internals: unknown =
-        typeof client === 'object' && client !== null ? Reflect.get(client, CLIENT_INTERNALS) : undefined
+    const internals: unknown = Reflect.get(Object(client), CLIENT_INTERNALS)
     if (typeof internals !== 'object' || internals === null) {
         typeError('Expected an IgdbClient created by createIgdbClient().')
     }
@@ -104,34 +111,27 @@ function resolveClientInternals(client: IgdbClient): ClientInternals {
     return internals as ClientInternals
 }
 
-function hasControlChar(value: string): boolean {
-    for (let i = 0; i < value.length; i += 1) {
-        const code = value.charCodeAt(i)
-        if (code <= 0x1f || code === 0x7f) return true
-    }
-    return false
+function isWebhookMethod(value: unknown): value is IgdbWebhookMethod {
+    return value === 'create' || value === 'update' || value === 'delete'
 }
 
 function assertPositiveInt(value: number, name: string): void {
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    if (!Number.isSafeInteger(value) || value < 1) {
         typeError(`${name} must be a positive safe integer.`)
     }
 }
 
+// A field of a reply record: its own property only, so an inherited one counts as absent.
+function own(value: object, key: string): unknown {
+    return Object.hasOwn(value, key) ? Reflect.get(value, key) : undefined
+}
+
+// Object() takes any value, so a reply that is no object has no fields and fails like one that lacks them.
 function isWebhookObject(value: unknown): value is IgdbWebhook {
-    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
-    if (!Object.hasOwn(value, 'id') || !Object.hasOwn(value, 'url') || !Object.hasOwn(value, 'active')) {
-        return false
-    }
-    const id: unknown = Reflect.get(value, 'id')
-    const url: unknown = Reflect.get(value, 'url')
-    const active: unknown = Reflect.get(value, 'active')
+    const record: object = Object(value)
+    const id = own(record, 'id')
     return (
-        typeof id === 'number' &&
-        Number.isSafeInteger(id) &&
-        id >= 1 &&
-        typeof url === 'string' &&
-        typeof active === 'boolean'
+        isSafeInt(id) && id >= 1 && typeof own(record, 'url') === 'string' && typeof own(record, 'active') === 'boolean'
     )
 }
 
@@ -153,7 +153,8 @@ function isWebhookObject(value: unknown): value is IgdbWebhook {
  * @see https://api-docs.igdb.com/#webhooks
  */
 export function createIgdbWebhooks(client: IgdbClient): IgdbWebhooksClient {
-    const { transport, isKnownEndpoint, invalidResponse } = resolveClientInternals(client)
+    const internals: ClientInternals = resolveClientInternals(client)
+    const { transport, isKnownEndpoint } = internals
 
     function assertWebhookEndpoint(endpoint: Endpoint): void {
         if (endpoint === 'search' || !isKnownEndpoint(endpoint)) {
@@ -161,46 +162,35 @@ export function createIgdbWebhooks(client: IgdbClient): IgdbWebhooksClient {
         }
     }
 
+    // One webhook, or an array of exactly one.
     function parseSingleWebhook(value: unknown): IgdbWebhook {
-        if (Array.isArray(value) && value.length === 1 && isWebhookObject(value[0])) {
-            return value[0]
-        }
-        if (isWebhookObject(value)) return value
-        return invalidResponse()
+        const webhook: unknown = Array.isArray(value) && value.length === 1 ? value[0] : value
+        if (!isWebhookObject(webhook)) internals.invalidResponse()
+        return webhook
     }
 
     return {
         async register(endpoint, params, options) {
             assertWebhookEndpoint(endpoint)
-            if (typeof params !== 'object' || params === null) {
-                typeError('Webhook registration parameters must be an object.')
+            // Object() takes any value, so params that are no object fail the field checks below.
+            const { url, method, secret }: Partial<RegisterWebhookOptions> = Object(params)
+            if (typeof url !== 'string' || CONTROL_CHAR_PATTERN.test(url)) {
+                typeError('Webhook url must be an HTTPS URL string without control characters.')
             }
-            if (typeof params.url !== 'string' || !params.url.trim() || hasControlChar(params.url)) {
-                typeError('Webhook url must be a non-empty HTTPS URL string.')
-            }
-            let parsedUrl: URL
-            try {
-                parsedUrl = new URL(params.url)
-            } catch {
-                typeError('Webhook url must be a valid HTTPS URL.')
-            }
+            const parsedUrl = new URL(url)
             if (parsedUrl.protocol !== 'https:') {
-                typeError('Webhook url must use https:.')
+                typeError('Webhook url must be a valid HTTPS URL.')
             }
             if (parsedUrl.username || parsedUrl.password || parsedUrl.hash) {
                 typeError('Webhook url must not contain embedded credentials or a hash fragment.')
             }
-            if (!VALID_METHODS.has(params.method)) {
+            if (!isWebhookMethod(method)) {
                 typeError("Webhook method must be 'create', 'update', or 'delete'.")
             }
-            if (typeof params.secret !== 'string' || !params.secret.trim() || hasControlChar(params.secret)) {
+            if (typeof secret !== 'string' || !secret.trim() || CONTROL_CHAR_PATTERN.test(secret)) {
                 typeError('Webhook secret must be a non-empty string without control characters.')
             }
-            const form = new URLSearchParams({
-                url: parsedUrl.toString(),
-                method: params.method,
-                secret: params.secret,
-            })
+            const form = new URLSearchParams({ url: parsedUrl.toString(), method, secret })
             const result = await transport.requestHttp(
                 'POST',
                 `${endpoint}/webhooks/`,
@@ -214,22 +204,20 @@ export function createIgdbWebhooks(client: IgdbClient): IgdbWebhooksClient {
         },
 
         async list(options) {
-            const result = await transport.requestHttp('GET', 'webhooks/', {}, options)
-            if (!Array.isArray(result) || !result.every(isWebhookObject)) {
-                return invalidResponse()
-            }
+            const result = await transport.requestHttp('GET', 'webhooks/', EMPTY_INIT, options)
+            if (!Array.isArray(result) || !result.every(isWebhookObject)) internals.invalidResponse()
             return result
         },
 
         async get(webhookId, options) {
             assertPositiveInt(webhookId, 'webhookId')
-            const result = await transport.requestHttp('GET', `webhooks/${webhookId}`, {}, options)
+            const result = await transport.requestHttp('GET', `webhooks/${webhookId}`, EMPTY_INIT, options)
             return parseSingleWebhook(result)
         },
 
         async delete(webhookId, options) {
             assertPositiveInt(webhookId, 'webhookId')
-            const result = await transport.requestHttp('DELETE', `webhooks/${webhookId}`, {}, options)
+            const result = await transport.requestHttp('DELETE', `webhooks/${webhookId}`, EMPTY_INIT, options)
             return parseSingleWebhook(result)
         },
 

@@ -151,10 +151,27 @@ type Deadline = {
     signal: AbortSignal
     error(phase: IgdbErrorPhase): IgdbError
     remainingMs(): number
+    expire(): void
     dispose(): void
 }
 
 const MAX_TIMEOUT_MS = 2_147_483_647
+
+function isSafeInt(value: unknown): value is number {
+    return Number.isSafeInteger(value)
+}
+
+function isFiniteNumber(value: unknown): value is number {
+    return Number.isFinite(value)
+}
+
+function isTokenString(value: unknown): value is string {
+    return typeof value === 'string' && value.trim().length > 0 && !/[\r\n]/.test(value)
+}
+
+function field(value: unknown, key: PropertyKey): unknown {
+    return typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined
+}
 
 function monotonicNow(): number {
     return typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now()
@@ -174,11 +191,10 @@ export function createMemoryTokenCache(): IgdbTokenCache {
             return { accessToken: token.accessToken, expiresAt: token.expiresAt }
         },
         set(key: string, token: IgdbToken): void {
-            if (entries.has(key)) {
-                entries.delete(key)
-            } else if (entries.size >= MAX_MEMORY_CACHE_ENTRIES) {
-                const oldestKey = entries.keys().next().value
-                if (oldestKey !== undefined) entries.delete(oldestKey)
+            entries.delete(key)
+            for (const oldest of entries.keys()) {
+                if (entries.size < MAX_MEMORY_CACHE_ENTRIES) break
+                entries.delete(oldest)
             }
             entries.set(key, { accessToken: token.accessToken, expiresAt: token.expiresAt })
         },
@@ -210,7 +226,7 @@ function awaitCacheOp<T>(value: T | PromiseLike<T>, budget: Deadline): T | Promi
 }
 
 function validateTimeout(value: number): number {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 2_147_483_647) {
+    if (!isFiniteNumber(value) || value <= 0 || value > MAX_TIMEOUT_MS) {
         typeError('timeout must be a positive number no greater than 2147483647.')
     }
     return value
@@ -220,31 +236,25 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = /* @__PURE__ */ new Set(['localhost'
 const CREDENTIAL_PATTERN = /^[\x21-\x7e]+$/
 
 function assertCredentialString(value: unknown, label: string): asserts value is string {
-    if (typeof value !== 'string' || value.length === 0 || !CREDENTIAL_PATTERN.test(value)) {
+    if (typeof value !== 'string' || !CREDENTIAL_PATTERN.test(value)) {
         typeError(`${label} must be a non-empty printable ASCII string without whitespace or control characters.`)
     }
 }
 
-/** @internal */
-export function validateURL(
+function validateURL(
     value: string | undefined,
     fallback: string,
     label: 'baseURL' | 'tokenURL',
     stripTrailingSlash: boolean,
 ): string {
     if (value === undefined) return fallback
-    if (typeof value !== 'string' || !value.trim()) {
+    if (typeof value !== 'string') {
         typeError(`${label} must be a non-empty HTTPS URL string.`)
     }
     if (value.includes('?') || value.includes('#')) {
         typeError(`${label} must not include query parameters or a hash fragment.`)
     }
-    let parsed: URL
-    try {
-        parsed = new URL(value)
-    } catch {
-        typeError(`${label} must be a valid HTTPS URL.`)
-    }
+    const parsed = new URL(value)
     if (parsed.username || parsed.password) {
         typeError(`${label} must not include embedded credentials.`)
     }
@@ -260,54 +270,39 @@ function validateBaseURL(value: string | undefined): string {
     return validateURL(value, DEFAULT_BASE_URL, 'baseURL', true)
 }
 
-/** @internal */
-export function normalizeRetry(value: number | false | undefined): number {
-    if (value === undefined || value === false) return 0
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+function normalizeRetry(value: number | false | undefined): number {
+    const count = value === undefined || value === false ? 0 : value
+    if (!isSafeInt(count) || count < 0) {
         typeError('retry must be false or a non-negative safe integer.')
     }
-    return value
+    return count
 }
 
-/** @internal */
-export function validateRetryDelay(
+function validateRetryDelay(
     value: number | ((context: IgdbRetryContext) => number) | undefined,
 ): number | ((context: IgdbRetryContext) => number) {
-    if (value === undefined) return 0
-    if (typeof value === 'function') return value
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 2_147_483_647) {
+    const delay = value ?? 0
+    if (typeof delay === 'function') return delay
+    if (!isFiniteNumber(delay) || delay < 0 || delay > MAX_TIMEOUT_MS) {
         typeError('retryDelay must be a non-negative finite number or function.')
     }
-    return value
+    return delay
 }
 
-/** @internal */
-export function normalizeRetryStatusCodes(codes: readonly number[] | undefined): ReadonlySet<number> {
+function normalizeRetryStatusCodes(codes: readonly number[] | undefined): ReadonlySet<number> {
     if (codes === undefined) return DEFAULT_RETRY_STATUS_CODE_SET
-    if (
-        !Array.isArray(codes) ||
-        codes.some((code) => typeof code !== 'number' || !Number.isInteger(code) || code < 100 || code > 599)
-    ) {
+    if (!Array.isArray(codes) || codes.some((code) => !isSafeInt(code) || code < 100 || code > 599)) {
         typeError('retryStatusCodes must be an array of HTTP status codes (100-599).')
     }
     return new Set(codes)
 }
 
-function sleepWithBudget(ms: number, budget: Deadline): Promise<void> {
-    if (budget.signal.aborted) return Promise.reject(budget.error('request'))
-    if (ms <= 0) return Promise.resolve()
-    const delay = Math.min(ms, MAX_TIMEOUT_MS)
-    return new Promise((resolve, reject) => {
-        const onAbort = (): void => {
-            clearTimeout(timer)
-            reject(budget.error('request'))
-        }
-        const timer = setTimeout(() => {
-            budget.signal.removeEventListener('abort', onAbort)
-            resolve()
-        }, delay)
-        budget.signal.addEventListener('abort', onAbort, { once: true })
-    })
+function sleepWithBudget(ms: number, budget: Deadline): Promise<number> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    return new Promise<number>((resolve, reject) => {
+        timer = setTimeout(() => resolve(monotonicNow()), Math.min(ms, MAX_TIMEOUT_MS))
+        budget.signal.addEventListener('abort', () => reject(budget.error('request')))
+    }).finally(() => clearTimeout(timer))
 }
 
 type RateLimiterAcquire = (budget: Deadline) => Promise<() => void>
@@ -325,70 +320,55 @@ export function createRateLimiter(options?: IgdbRateLimitOptions): IgdbRateLimit
     }
     const maxPerSecond = options?.maxPerSecond ?? 4
     const maxConcurrent = options?.maxConcurrent ?? 8
-    if (typeof maxPerSecond !== 'number' || !Number.isSafeInteger(maxPerSecond) || maxPerSecond < 1) {
+    if (!isSafeInt(maxPerSecond) || maxPerSecond < 1) {
         typeError('rateLimit.maxPerSecond must be a positive safe integer.')
     }
-    if (typeof maxConcurrent !== 'number' || !Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1) {
+    if (!isSafeInt(maxConcurrent) || maxConcurrent < 1) {
         typeError('rateLimit.maxConcurrent must be a positive safe integer.')
     }
 
     const windowMs = 1000
-    const timestamps: number[] = []
+    let timestamps: number[] = []
     let active = 0
     const waiters: (() => void)[] = []
 
-    const wake = (): void => {
-        if (active < maxConcurrent) {
-            const next = waiters.shift()
-            next?.()
-        }
+    const release = (): void => {
+        const next = waiters.shift()
+        if (next) next()
+        else active -= 1
     }
 
     const acquire: RateLimiterAcquire = async (budget: Deadline): Promise<() => void> => {
-        let acquired = false
+        if (active < maxConcurrent) {
+            active += 1
+        } else {
+            await new Promise<void>((resolve, reject) => {
+                const onWake = (): void => resolve()
+                waiters.push(onWake)
+                budget.signal.addEventListener('abort', () => {
+                    const idx = waiters.indexOf(onWake)
+                    if (idx !== -1) {
+                        waiters.splice(idx, 1)
+                        reject(budget.error('request'))
+                    }
+                })
+            })
+        }
         try {
+            let now = monotonicNow()
             for (;;) {
+                if (budget.remainingMs() === 0) budget.expire()
                 if (budget.signal.aborted) throw budget.error('request')
-                if (active >= maxConcurrent) {
-                    // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits sequentially for a free concurrency slot.
-                    await new Promise<void>((resolve, reject) => {
-                        const onAbort = (): void => {
-                            const idx = waiters.indexOf(onWake)
-                            if (idx !== -1) waiters.splice(idx, 1)
-                            reject(budget.error('request'))
-                        }
-                        const onWake = (): void => {
-                            budget.signal.removeEventListener('abort', onAbort)
-                            resolve()
-                        }
-                        waiters.push(onWake)
-                        budget.signal.addEventListener('abort', onAbort, { once: true })
-                    })
-                    continue
-                }
-                const now = monotonicNow()
-                while (timestamps.length > 0 && now - timestamps[0]! >= windowMs) {
-                    timestamps.shift()
-                }
-                if (timestamps.length >= maxPerSecond) {
-                    const waitMs = Math.max(1, Math.ceil(windowMs - (now - timestamps[0]!)))
-                    // oxlint-disable-next-line no-await-in-loop -- Rate limiter waits for the sliding window to advance.
-                    await sleepWithBudget(waitMs, budget)
-                    continue
-                }
-                timestamps.push(now)
-                active += 1
-                acquired = true
-                let released = false
-                return () => {
-                    if (released) return
-                    released = true
-                    active -= 1
-                    wake()
-                }
+                timestamps = timestamps.filter((t) => now - t < windowMs)
+                if (timestamps.length < maxPerSecond) break
+                const waitMs = Math.max(1, Math.ceil(windowMs - (now - timestamps[0]!)))
+                now = await sleepWithBudget(waitMs, budget)
             }
-        } finally {
-            if (!acquired) wake()
+            timestamps.push(now)
+            return release
+        } catch (error) {
+            release()
+            throw error
         }
     }
 
@@ -400,8 +380,7 @@ export function createRateLimiter(options?: IgdbRateLimitOptions): IgdbRateLimit
 
 function resolveRateLimiter(option: IgdbRateLimiter | false | undefined): RateLimiterAcquire | undefined {
     if (option === undefined || option === false) return undefined
-    const acquire: unknown =
-        typeof option === 'object' && option !== null ? Reflect.get(option, RATE_LIMITER_ACQUIRE) : undefined
+    const acquire = field(option, RATE_LIMITER_ACQUIRE)
     if (typeof acquire !== 'function') {
         typeError('rateLimit must be false or created with createRateLimiter().')
     }
@@ -410,31 +389,21 @@ function resolveRateLimiter(option: IgdbRateLimiter | false | undefined): RateLi
 }
 
 function isTokenCache(value: unknown): value is IgdbTokenCache {
-    if (typeof value !== 'object' || value === null) return false
     return (
-        typeof Reflect.get(value, 'get') === 'function' &&
-        typeof Reflect.get(value, 'set') === 'function' &&
-        typeof Reflect.get(value, 'delete') === 'function'
+        typeof field(value, 'get') === 'function' &&
+        typeof field(value, 'set') === 'function' &&
+        typeof field(value, 'delete') === 'function'
     )
 }
 
 function isValidToken(value: unknown): value is IgdbToken {
-    if (typeof value !== 'object' || value === null) return false
-    const accessToken: unknown = Reflect.get(value, 'accessToken')
-    const expiresAt: unknown = Reflect.get(value, 'expiresAt')
-    return (
-        typeof accessToken === 'string' &&
-        accessToken.trim().length > 0 &&
-        !/[\r\n]/.test(accessToken) &&
-        typeof expiresAt === 'number' &&
-        Number.isFinite(expiresAt) &&
-        expiresAt > Date.now()
-    )
+    const accessToken = field(value, 'accessToken')
+    const expiresAt = field(value, 'expiresAt')
+    return isTokenString(accessToken) && isFiniteNumber(expiresAt) && expiresAt > Date.now()
 }
 
 function resolveEmulatorExecutor(value: unknown): EmulatorExecutor {
-    const executor: unknown =
-        typeof value === 'object' && value !== null ? Reflect.get(value, EMULATOR_TRANSPORT) : undefined
+    const executor = field(value, EMULATOR_TRANSPORT)
     if (typeof executor !== 'function') typeError('emulator must be created with createIgdbEmulator().')
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Only createIgdbEmulator() attaches this symbol-keyed executor.
     return executor as EmulatorExecutor
@@ -456,18 +425,18 @@ function deadline(timeoutMs: number, external?: AbortSignal): Deadline {
     const expiresAt = monotonicNow() + timeoutMs
     let timedOut = false
     const abort = () => controller.abort()
+    const expire = (): void => {
+        timedOut = true
+        controller.abort()
+    }
     if (external?.aborted) abort()
-    else external?.addEventListener('abort', abort, { once: true })
-    const timer = setTimeout(() => {
-        if (!controller.signal.aborted) {
-            timedOut = true
-            controller.abort()
-        }
-    }, timeoutMs)
+    else external?.addEventListener('abort', abort)
+    const timer = setTimeout(expire, timeoutMs)
     return {
         signal: controller.signal,
         error: (phase) => new IgdbError(timedOut ? 'TIMEOUT' : 'ABORTED', phase),
         remainingMs: () => Math.max(0, expiresAt - monotonicNow()),
+        expire,
         dispose() {
             clearTimeout(timer)
             external?.removeEventListener('abort', abort)
@@ -478,28 +447,15 @@ function deadline(timeoutMs: number, external?: AbortSignal): Deadline {
 /** Also bounds custom fetch implementations that do not honor AbortSignal. */
 function within<T>(promise: Promise<T>, budget: Deadline, phase: IgdbErrorPhase): Promise<T> {
     return new Promise((resolve, reject) => {
-        const abort = () => {
-            budget.signal.removeEventListener('abort', abort)
-            reject(budget.error(phase))
-        }
-        budget.signal.addEventListener('abort', abort, { once: true })
+        const abort = () => reject(budget.error(phase))
+        budget.signal.addEventListener('abort', abort)
         if (budget.signal.aborted) abort()
-        promise.then(
-            (value) => {
-                budget.signal.removeEventListener('abort', abort)
-                resolve(value)
-            },
-            (error: unknown) => {
-                budget.signal.removeEventListener('abort', abort)
-                reject(error)
-            },
-        )
+        promise.then(resolve, reject)
     })
 }
 
 function retryAfter(response: Response): number | undefined {
-    const value = response.headers.get('retry-after')?.trim()
-    if (!value) return undefined
+    const value = response.headers.get('retry-after')?.trim() ?? ''
     if (/^\d+(?:\.\d+)?$/.test(value)) {
         const seconds = Number(value)
         return Number.isFinite(seconds) ? seconds : undefined
@@ -583,7 +539,7 @@ async function fetchJsonWithBudget(
     } catch {
         void response.body?.cancel().catch(() => {})
         if (budget.signal.aborted) throw budget.error(phase)
-        return invalidResponse(phase)
+        throw invalidResponse(phase)
     }
 }
 
@@ -608,28 +564,19 @@ async function requestTwitchToken(
         'auth',
         budget,
     )
-    if (
-        typeof data !== 'object' ||
-        data === null ||
-        !('access_token' in data) ||
-        typeof data.access_token !== 'string' ||
-        !data.access_token.trim() ||
-        /[\r\n]/.test(data.access_token) ||
-        !('expires_in' in data) ||
-        typeof data.expires_in !== 'number' ||
-        !Number.isFinite(data.expires_in * 1000) ||
-        data.expires_in <= 0
-    ) {
+    const accessToken = field(data, 'access_token')
+    const expiresIn = field(data, 'expires_in')
+    if (!isTokenString(accessToken) || typeof expiresIn !== 'number') {
         invalidResponse('auth')
     }
     const now = Date.now()
-    const lifetime = data.expires_in * 1000
+    const lifetime = expiresIn * 1000
     const expiresAt = now + lifetime - Math.min(60_000, lifetime / 10)
     if (!Number.isFinite(expiresAt) || expiresAt <= now) {
         invalidResponse('auth')
     }
     return {
-        accessToken: data.access_token,
+        accessToken,
         expiresAt,
     }
 }
@@ -653,7 +600,7 @@ async function requestTwitchToken(
  * @see https://api-docs.igdb.com/#authentication
  */
 export async function getIgdbAccessToken(options: GetIgdbAccessTokenOptions): Promise<IgdbToken> {
-    if (typeof options !== 'object' || options === null) {
+    if (typeof options !== 'object') {
         typeError('getIgdbAccessToken() requires an options object.')
     }
     const { clientId, clientSecret } = options
@@ -673,7 +620,7 @@ export async function getIgdbAccessToken(options: GetIgdbAccessTokenOptions): Pr
 
 /** @internal */
 export function createTransport(options: IgdbClientOptions): Transport {
-    if (typeof options !== 'object' || options === null) {
+    if (typeof options !== 'object') {
         typeError('createIgdbClient() requires an options object.')
     }
     const defaultTimeout = validateTimeout(options.timeout ?? 10_000)
@@ -684,17 +631,14 @@ export function createTransport(options: IgdbClientOptions): Transport {
         }
         const executor = resolveEmulatorExecutor(options.emulator)
         return {
-            async request(endpoint, body, requestOptions, plan) {
-                if (!/^[a-z][a-z0-9_]*(?:\/count)?$/.test(endpoint)) typeError('Invalid IGDB endpoint.')
-                if (typeof body !== 'string') typeError('The query body must be a string.')
-                if (!plan) typeError('Emulator requests require a structured query plan.')
+            async request(_endpoint, body, requestOptions, plan) {
                 const budget = deadline(
                     validateTimeout(requestOptions?.timeout ?? defaultTimeout),
                     requestOptions?.signal,
                 )
                 try {
                     if (budget.signal.aborted) throw budget.error('request')
-                    return await within(executor(plan, body, requestOptions, budget.signal), budget, 'request')
+                    return await within(executor(plan!, body, requestOptions, budget.signal), budget, 'request')
                 } finally {
                     budget.dispose()
                 }
@@ -744,40 +688,24 @@ export function createTransport(options: IgdbClientOptions): Transport {
     let cached: IgdbToken | undefined
     let pending: Promise<IgdbToken> | undefined
     let pendingCached: Promise<IgdbToken> | undefined
-    let derivedCacheKey: string | undefined
-    let pendingCacheKey: Promise<string> | undefined
+    let cacheKey: Promise<string> | undefined
 
     function json(
         url: string,
         init: RequestInit,
         phase: IgdbErrorPhase,
         budget: Deadline,
-        allowText = false,
+        allowText: boolean,
     ): Promise<unknown> {
         return fetchJsonWithBudget(configuredFetch ?? globalThis.fetch, url, init, phase, budget, allowText)
     }
 
-    async function resolveCacheKey(budget: Deadline): Promise<string> {
-        if (derivedCacheKey !== undefined) return derivedCacheKey
-        if (!dedupeAuth) {
-            const key = await within(deriveTokenCacheKey(clientId, clientSecret!), budget, 'auth')
-            derivedCacheKey = key
-            return key
-        }
-        if (!pendingCacheKey) {
-            const operation = deriveTokenCacheKey(clientId, clientSecret!)
-            pendingCacheKey = operation
-            void operation.then(
-                (key) => {
-                    derivedCacheKey = key
-                    if (pendingCacheKey === operation) pendingCacheKey = undefined
-                },
-                () => {
-                    if (pendingCacheKey === operation) pendingCacheKey = undefined
-                },
-            )
-        }
-        return await within(pendingCacheKey, budget, 'auth')
+    function resolveCacheKey(budget: Deadline): Promise<string> {
+        cacheKey ??= deriveTokenCacheKey(clientId, clientSecret!).catch((error: unknown) => {
+            cacheKey = undefined
+            throw error
+        })
+        return within(cacheKey, budget, 'auth')
     }
 
     function acquireWithBudget(budget: Deadline): Promise<IgdbToken> {
@@ -805,18 +733,17 @@ export function createTransport(options: IgdbClientOptions): Transport {
         budget: Deadline,
         staleAccessToken?: string,
     ): Promise<IgdbToken> {
-        const cacheKey = await resolveCacheKey(budget)
-        if (budget.signal.aborted) throw budget.error('auth')
+        const key = await resolveCacheKey(budget)
         // Keep synchronous cache reads and evictions in the same turn to avoid races.
-        const existing = await awaitCacheOp(cache.get(cacheKey), budget)
-        if (isValidToken(existing) && (staleAccessToken === undefined || existing.accessToken !== staleAccessToken)) {
-            return { accessToken: existing.accessToken, expiresAt: existing.expiresAt }
+        const existing = await awaitCacheOp(cache.get(key), budget)
+        if (isValidToken(existing) && existing.accessToken !== staleAccessToken) {
+            return existing
         }
         if (staleAccessToken !== undefined) {
-            await awaitCacheOp(cache.delete(cacheKey), budget)
+            await awaitCacheOp(cache.delete(key), budget)
         }
         const token = await acquireWithBudget(budget)
-        await awaitCacheOp(cache.set(cacheKey, token), budget)
+        await awaitCacheOp(cache.set(key, token), budget)
         return token
     }
 
@@ -832,18 +759,18 @@ export function createTransport(options: IgdbClientOptions): Transport {
     }
 
     function startSharedWithCache(cache: IgdbTokenCache, evictAccessToken?: string): Promise<IgdbToken> {
-        const operation = runSharedWithCache(cache, evictAccessToken)
-        pendingCached = operation
-        const clear = () => {
-            if (pendingCached === operation) pendingCached = undefined
-        }
-        void operation.then(clear, clear)
-        return operation
+        pendingCached = runSharedWithCache(cache, evictAccessToken).finally(() => {
+            pendingCached = undefined
+        })
+        return pendingCached
     }
 
-    async function getToken(requestBudget: Deadline, staleAccessToken?: string): Promise<IgdbToken> {
+    async function getToken(
+        requestBudget: Deadline,
+        staleAccessToken?: string,
+    ): Promise<{ readonly accessToken: string }> {
         if (accessToken !== undefined) {
-            return { accessToken, expiresAt: Infinity }
+            return { accessToken }
         }
         if (tokenCache !== undefined) {
             if (!dedupeAuth) {
@@ -852,13 +779,16 @@ export function createTransport(options: IgdbClientOptions): Transport {
 
             if (pendingCached) {
                 const resolved = await within(pendingCached, requestBudget, 'auth')
-                if (staleAccessToken === undefined || resolved.accessToken !== staleAccessToken) {
+                if (resolved.accessToken !== staleAccessToken) {
                     return resolved
                 }
                 // The in-flight read returned the same stale token; fall through to start or join a refresh.
             }
-            const operation = pendingCached ?? startSharedWithCache(tokenCache, staleAccessToken)
-            return await within(operation, requestBudget, 'auth')
+            return await within(
+                pendingCached ?? startSharedWithCache(tokenCache, staleAccessToken),
+                requestBudget,
+                'auth',
+            )
         }
 
         if (cached && cached.expiresAt > Date.now()) {
@@ -869,19 +799,17 @@ export function createTransport(options: IgdbClientOptions): Transport {
             cached = token
             return token
         }
-        if (!pending) {
-            const operation = acquireShared()
-            pending = operation
-            void operation.then(
-                (token) => {
-                    cached = token
-                    if (pending === operation) pending = undefined
-                },
-                () => {
-                    if (pending === operation) pending = undefined
-                },
-            )
-        }
+        pending ??= acquireShared().then(
+            (token) => {
+                cached = token
+                pending = undefined
+                return token
+            },
+            (error: unknown) => {
+                pending = undefined
+                throw error
+            },
+        )
         return await within(pending, requestBudget, 'auth')
     }
 
@@ -906,14 +834,11 @@ export function createTransport(options: IgdbClientOptions): Transport {
             for (;;) {
                 const phase = clientSecret === undefined || transientRetries > 0 ? 'request' : 'auth'
                 if (budget.signal.aborted) throw budget.error(phase)
-                // oxlint-disable-next-line no-await-in-loop -- Auth and retry attempts are inherently sequential.
                 const token = await getToken(budget, staleAccessToken)
                 staleAccessToken = undefined
-                // oxlint-disable-next-line no-await-in-loop -- Rate limiting must gate each attempt sequentially.
                 const release = acquireRateLimit ? await acquireRateLimit(budget) : undefined
                 try {
                     try {
-                        // oxlint-disable-next-line no-await-in-loop -- Request attempt runs inside retry loop.
                         return await json(
                             `${baseURL}/${path}`,
                             {
@@ -946,20 +871,15 @@ export function createTransport(options: IgdbClientOptions): Transport {
                                 continue
                             }
                             // Final 401 after retry: evict only if no shared refresh is in flight and cache still holds this token.
-                            if (!dedupeAuth || !pendingCached) {
+                            if (!pendingCached) {
                                 try {
-                                    // oxlint-disable-next-line no-await-in-loop -- Evicting stale token on final 401.
-                                    const cacheKey = derivedCacheKey ?? (await resolveCacheKey(budget))
-                                    // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.get on final 401.
-                                    const current = await awaitCacheOp(tokenCache.get(cacheKey), budget)
-                                    if (
-                                        (!dedupeAuth || !pendingCached) &&
-                                        (!isValidToken(current) || current.accessToken === token.accessToken)
-                                    ) {
-                                        // oxlint-disable-next-line no-await-in-loop -- Async tokenCache.delete on final 401.
-                                        await awaitCacheOp(tokenCache.delete(cacheKey), budget)
+                                    const key = await resolveCacheKey(budget)
+                                    const current = await awaitCacheOp(tokenCache.get(key), budget)
+                                    if (!isValidToken(current) || current.accessToken === token.accessToken) {
+                                        await awaitCacheOp(tokenCache.delete(key), budget)
                                     }
                                 } catch {
+                                    if (budget.signal.aborted) throw budget.error('auth')
                                     // Never mask the original 401 HTTP_ERROR with a cache eviction failure.
                                 }
                             }
@@ -995,22 +915,14 @@ export function createTransport(options: IgdbClientOptions): Transport {
                                   })
                                 : retryDelayOpt
                         const retryAfterMs = error.retryAfter === undefined ? 0 : Math.ceil(error.retryAfter * 1000)
-                        if (
-                            typeof configuredDelay !== 'number' ||
-                            !Number.isFinite(configuredDelay) ||
-                            configuredDelay < 0 ||
-                            configuredDelay > MAX_TIMEOUT_MS ||
-                            !Number.isFinite(retryAfterMs) ||
-                            retryAfterMs > MAX_TIMEOUT_MS
-                        ) {
+                        if (!isFiniteNumber(configuredDelay) || configuredDelay < 0) {
                             throw error
                         }
                         const waitMs = Math.max(configuredDelay, retryAfterMs)
                         if (waitMs >= budget.remainingMs()) {
                             throw error
                         }
-                        // oxlint-disable-next-line no-await-in-loop -- Backoff delay before the next retry attempt.
-                        await sleepWithBudget(waitMs, budget)
+                        if (waitMs > 0) await sleepWithBudget(waitMs, budget)
                         continue
                     }
                     throw error
@@ -1025,9 +937,6 @@ export function createTransport(options: IgdbClientOptions): Transport {
         request(endpoint, body, requestOptions) {
             if (!/^[a-z][a-z0-9_]*(?:\/count)?$/.test(endpoint)) {
                 return Promise.reject(new TypeError('Invalid IGDB endpoint.'))
-            }
-            if (typeof body !== 'string') {
-                return Promise.reject(new TypeError('The query body must be a string.'))
             }
             return executeHttp('POST', endpoint, { headers: { 'Content-Type': 'text/plain' }, body }, requestOptions)
         },
