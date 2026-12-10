@@ -90,7 +90,7 @@
         "prepack": "npm run build"
     },
     "devDependencies": {
-        "@tanstack/oracles": "^0.0.1",
+        "@tanstack/oracles": "^0.0.6",
         "@types/node": "^26.6.11",
         "@vite-hub/kv": "^0.10.0",
         "fast-check": "^4",
