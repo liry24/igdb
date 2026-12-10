@@ -7,8 +7,14 @@ export type PredicateAst =
     | {
           readonly kind: 'compare'
           readonly path: string
-          readonly op: '=' | '!=' | '>' | '>=' | '<' | '<='
+          readonly op: '=' | '!='
           readonly value: Scalar
+      }
+    | {
+          readonly kind: 'compare'
+          readonly path: string
+          readonly op: '>' | '>=' | '<' | '<='
+          readonly value: number
       }
     | {
           readonly kind: 'and' | 'or'
