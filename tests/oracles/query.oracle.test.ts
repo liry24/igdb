@@ -31,23 +31,17 @@ of the answer; `count()` does the same with the count text and checks that the a
 runs `execute()` once per page with the page size as `limit` and the running offset as `offset`.
 
 The laws. For every chain of calls on every endpoint, each query's `build()` and `buildCount()` are the clause texts
-of the calls that made it, and building sends no request (tests/query.test.ts "builds a filter and sort ... without any
-I/O", "replaces each setting explicitly", "quotes a search value as data", "allows search only on documented
-searchable endpoints", "serializes exclude() clauses", "executes POST /v4/{endpoint}/count ... builds count bodies").
+of the calls that made it, and building sends no request (README "Queries"; JSDoc of IgdbQuery).
 For the same chains, an earlier query read after later calls and after a second branch keeps its own text
-(tests/query.test.ts "preserves reusable queries across concurrent branches"; JSDoc "A reusable, immutable query").
+(JSDoc "A reusable, immutable query").
 For every argument outside the contract, the call throws TypeError (fields, exclude, where, orderBy, search) or
-RangeError (limit, offset) (tests/query.test.ts "rejects malformed field paths and noninteger pagination"; JSDoc of
-limit/offset). For every query, response and run, each `execute()` or `await` sends one request with the endpoint,
+RangeError (limit, offset) (JSDoc of each method and limit/offset). For every query, response and run, each `execute()` or `await` sends one request with the endpoint,
 the text, the caller's options and the plan, and resolves to the records or rejects with IgdbError INVALID_RESPONSE
-in phase `request` (tests/query.test.ts "fetches on every await", "rejects an unexpected query result shape",
-"returns an empty page"). For every query and count response, `count()` sends one request to `<endpoint>/count` and
+in phase `request` (JSDoc of execute and then). For every query and count response, `count()` sends one request to `<endpoint>/count` and
 resolves to the count or rejects with INVALID_RESPONSE, and on the `search` endpoint rejects with TypeError and sends
-nothing (tests/query.test.ts "executes POST /v4/{endpoint}/count", "rejects malformed count() responses", "rejects
-search().count()"). For every query, options and sequence of pages, `paginate()` checks its options when called and
+nothing (JSDoc of count). For every query, options and sequence of pages, `paginate()` checks its options when called and
 requests the pages in order until one is empty, one is short, `maxPages` pages were read, the offset would pass the
-largest safe integer, or the consumer stops (JSDoc of paginate; tests/query.test.ts "iterates across multiple pages",
-"validates paginate() synchronously").
+largest safe integer, or the consumer stops (JSDoc of paginate and PaginateOptions).
 
 How the oracle knows. A chain is a list of plain call records applied in order to the real query, with an optional
 second branch from an earlier query; a recording transport stands in for HTTP. The model replays the same records on a
@@ -58,7 +52,7 @@ expressions oracle's law, and which strings a search may hold is expressions/str
 sizes and offsets, and a `null` pageSize or maxPages, are not generated: the documented rule speaks of integers. An
 empty search text is accepted and written as `search "";`, which nothing decides either way.
 */
-import { oracleProperty, type Observation } from '@tanstack/oracles'
+import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 
 import { endpoints } from '../../src/endpoints.ts'
@@ -66,12 +60,22 @@ import { asc, desc, eq } from '../../src/expressions.ts'
 import { createQuery } from '../../src/query.ts'
 import type { Endpoint } from '../../src/schema.ts'
 import type { RequestOptions, Transport } from '../../src/transport.ts'
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
+import {
+    errorClass,
+    patchCases,
+    replaceAt,
+    SEEDS,
+    traceCheck,
+    weighted,
+    type Entry,
+    type LooseFields,
+    type Observe,
+} from './support.ts'
 
 // ---------------------------------------------------------------------------------------------------------------
 // The history grammar: chains of plain call records.
 
-// Endpoints that support search (IGDB API docs, as listed in tests/query.test.ts).
+// Endpoints that support search (IGDB API docs).
 const SEARCHABLE: ReadonlySet<string> = new Set(['characters', 'collections', 'games', 'platforms', 'search', 'themes'])
 
 type FieldPath = { readonly segments: readonly string[]; readonly wildcard: boolean }
@@ -119,8 +123,7 @@ const fieldPath: fc.Arbitrary<FieldPath> = fc.record({
 })
 const paths = fc.array(fieldPath, { minLength: 1, maxLength: 4 })
 const excludePaths = fc.array(fc.array(segment, { minLength: 1, maxLength: 3 }), { minLength: 1, maxLength: 4 })
-// Malformed paths from tests/query.test.ts and the documented path shape: lower-case names joined by dots, `*`, or a
-// path ending in `.*`.
+// Documented path shape: lower-case names joined by dots, `*`, or a path ending in `.*`.
 const MALFORMED = [
     'name; limit 500',
     'cover..image_id',
@@ -138,7 +141,7 @@ const MALFORMED = [
     'id\n',
     'nämé',
 ]
-// exclude() takes no wildcard at all (tests/query.test.ts "rejects wildcards").
+// exclude() takes no wildcard at all (JSDoc of exclude).
 const MALFORMED_EXCLUDES = [...MALFORMED, '*', 'cover.*']
 const NOT_STRINGS = ['number', 'null', 'undefined', 'object'] as const
 const badPath = (malformed: readonly string[]): fc.Arbitrary<BadField> =>
@@ -334,7 +337,6 @@ type LooseQuery = Record<string, (...args: readonly unknown[]) => LooseQuery> & 
     build(): string
     buildCount(): string
 }
-type LooseFields = { readonly [name: string]: LooseFields }
 
 const NOT_A_STRING: Record<(typeof NOT_STRINGS)[number], unknown> = {
     number: 1,
@@ -394,9 +396,16 @@ function recordingTransport(answer: () => Promise<unknown>): Transport & { reado
         requestHttp: () => Promise.reject(new Error('Queries never send a raw HTTP request.')),
     }
 }
+function observeRequest(
+    observe: Observe,
+    checkpoint: string,
+    request: RecordedRequest | undefined,
+    options: unknown,
+): void {
+    observe(checkpoint, request && { endpoint: request.endpoint, body: request.body, options, plan: request.plan })
+}
 const refuse = (): Promise<unknown> => Promise.reject(new Error('The chain oracle never sends a request.'))
 
-type Observe = (checkpoint: string, value: unknown) => void
 const textsOf = (query: LooseQuery): { build: string; count: string } => ({
     build: query.build(),
     count: query.buildCount(),
@@ -456,14 +465,6 @@ function queryAfter(at: Endpoint, calls: readonly Step[], transport: Transport):
 const isText = (checkpoint: string): boolean => checkpoint.includes('created') || checkpoint === 'requests'
 const isLater = (checkpoint: string): boolean => checkpoint.includes('later')
 const isOutcome = (checkpoint: string): boolean => checkpoint.includes('call')
-function lawCheck(law: string, keep: (checkpoint: string) => boolean) {
-    return (_plan: ChainHistory, observations: ReadonlyArray<Observation>, expected: readonly Entry[]) =>
-        compareTrace(
-            law,
-            observations.filter((entry) => keep(entry.checkpoint)),
-            expected.filter(([checkpoint]) => keep(checkpoint)),
-        )
-}
 
 const CHAIN_STATES = [
     'every clause',
@@ -554,143 +555,115 @@ const EVERY_CLAUSE: readonly Step[] = [
     { kind: 'limit', count: 2 },
     { kind: 'offset', count: 1 },
 ]
-const CHAIN_CONSTRUCTIONS: readonly {
-    name: (typeof CHAIN_STATES)[number]
-    build: (base: ChainHistory) => ChainHistory
-}[] = [
-    { name: 'every clause', build: (base) => ({ ...base, endpoint: 'games', steps: EVERY_CLAUSE }) },
-    {
-        name: 'setting replaced',
-        build: (base) => ({
-            ...base,
-            steps: [
-                { kind: 'limit', count: 3 },
-                { kind: 'offset', count: 9 },
-                { kind: 'limit', count: 5 },
-                { kind: 'offset', count: 0 },
-            ],
-        }),
-    },
-    {
-        name: 'filter removed',
-        build: (base) => ({
-            ...base,
-            steps: [
-                { kind: 'where', id: 1 },
-                { kind: 'where', id: null },
-            ],
-        }),
-    },
-    {
-        name: 'repeated field path',
-        build: (base) => ({
-            ...base,
-            steps: [
-                {
-                    kind: 'fields',
-                    paths: [
-                        { segments: ['slug'], wildcard: false },
-                        { segments: ['id'], wildcard: false },
-                        { segments: ['slug'], wildcard: false },
-                    ],
-                },
-            ],
-        }),
-    },
-    {
-        name: 'wildcard path',
-        build: (base) => ({
-            ...base,
-            steps: [
-                {
-                    kind: 'fields',
-                    paths: [
-                        { segments: [], wildcard: false },
-                        { segments: ['cover'], wildcard: true },
-                    ],
-                },
-            ],
-        }),
-    },
-    {
-        name: 'excluded paths',
-        build: (base) => ({
-            ...base,
-            steps: [
-                { kind: 'exclude', paths: [['slug'], ['cover', 'image_id'], ['slug']] },
-                {
-                    kind: 'exclude rejected',
-                    paths: [['name']],
-                    bad: { kind: 'malformed', text: 'cover.*' },
-                    at: 1,
-                },
-                { kind: 'exclude', paths: [['name']] },
-            ],
-        }),
-    },
-    {
-        name: 'search on a searchable endpoint',
-        build: (base) => ({
-            ...base,
-            endpoint: 'characters',
-            steps: [{ kind: 'search', text: 'a"; limit 500; search "b\\c' }],
-        }),
-    },
-    {
-        name: 'search on another endpoint',
-        build: (base) => ({ ...base, endpoint: 'covers', steps: [{ kind: 'search', text: 'Zelda' }] }),
-    },
-    {
-        name: 'search text refused',
-        build: (base) => ({ ...base, endpoint: 'games', steps: [{ kind: 'search', text: 'a\u0000' }] }),
-    },
-    {
-        name: 'rejected call',
-        build: (base) => ({
-            ...base,
-            steps: [
-                { kind: 'limit', count: 7 },
-                { kind: 'limit', count: 501 },
-                {
-                    kind: 'fields rejected',
-                    paths: [{ segments: ['name'], wildcard: false }],
-                    bad: { kind: 'malformed', text: 'name; limit 500' },
-                    at: 1,
-                },
-            ],
-        }),
-    },
-    {
-        name: 'pagination edges',
-        build: (base) => ({
-            ...base,
-            steps: [
-                { kind: 'limit', count: 500 },
-                { kind: 'offset', count: Number.MAX_SAFE_INTEGER },
-            ],
-        }),
-    },
-    {
-        name: 'branch from an earlier query',
-        build: (base) => ({
-            ...base,
-            steps: [
-                { kind: 'limit', count: 10 },
-                { kind: 'search', text: 'Zelda' },
-            ],
-            endpoint: 'games',
-            branchAt: 1,
-            branch: [{ kind: 'where', id: 7 }],
-        }),
-    },
-]
-
 const chainHistories = {
     arbitrary: chainHistory,
     runs: 100,
     fixedSeeds: SEEDS,
     states: CHAIN_STATES,
-    constructed: CHAIN_CONSTRUCTIONS.map((construction) => ({ ...construction, enters: [construction.name] })),
+    constructed: patchCases<ChainHistory>([
+        ['every clause', { endpoint: 'games', steps: EVERY_CLAUSE }],
+        [
+            'setting replaced',
+            {
+                steps: [
+                    { kind: 'limit', count: 3 },
+                    { kind: 'offset', count: 9 },
+                    { kind: 'limit', count: 5 },
+                    { kind: 'offset', count: 0 },
+                ],
+            },
+        ],
+        [
+            'filter removed',
+            {
+                steps: [
+                    { kind: 'where', id: 1 },
+                    { kind: 'where', id: null },
+                ],
+            },
+        ],
+        [
+            'repeated field path',
+            {
+                steps: [
+                    {
+                        kind: 'fields',
+                        paths: [
+                            { segments: ['slug'], wildcard: false },
+                            { segments: ['id'], wildcard: false },
+                            { segments: ['slug'], wildcard: false },
+                        ],
+                    },
+                ],
+            },
+        ],
+        [
+            'wildcard path',
+            {
+                steps: [
+                    {
+                        kind: 'fields',
+                        paths: [
+                            { segments: [], wildcard: false },
+                            { segments: ['cover'], wildcard: true },
+                        ],
+                    },
+                ],
+            },
+        ],
+        [
+            'excluded paths',
+            {
+                steps: [
+                    { kind: 'exclude', paths: [['slug'], ['cover', 'image_id'], ['slug']] },
+                    { kind: 'exclude rejected', paths: [['name']], bad: { kind: 'malformed', text: 'cover.*' }, at: 1 },
+                    { kind: 'exclude', paths: [['name']] },
+                ],
+            },
+        ],
+        [
+            'search on a searchable endpoint',
+            { endpoint: 'characters', steps: [{ kind: 'search', text: 'a"; limit 500; search "b\\c' }] },
+        ],
+        ['search on another endpoint', { endpoint: 'covers', steps: [{ kind: 'search', text: 'Zelda' }] }],
+        ['search text refused', { endpoint: 'games', steps: [{ kind: 'search', text: 'a\u0000' }] }],
+        [
+            'rejected call',
+            {
+                steps: [
+                    { kind: 'limit', count: 7 },
+                    { kind: 'limit', count: 501 },
+                    {
+                        kind: 'fields rejected',
+                        paths: [{ segments: ['name'], wildcard: false }],
+                        bad: { kind: 'malformed', text: 'name; limit 500' },
+                        at: 1,
+                    },
+                ],
+            },
+        ],
+        [
+            'pagination edges',
+            {
+                steps: [
+                    { kind: 'limit', count: 500 },
+                    { kind: 'offset', count: Number.MAX_SAFE_INTEGER },
+                ],
+            },
+        ],
+        [
+            'branch from an earlier query',
+            {
+                steps: [
+                    { kind: 'limit', count: 10 },
+                    { kind: 'search', text: 'Zelda' },
+                ],
+                endpoint: 'games',
+                branchAt: 1,
+                branch: [{ kind: 'where', id: 7 }],
+            },
+        ],
+    ]),
 }
 
 oracleProperty<ChainHistory, readonly Entry[]>({
@@ -700,14 +673,14 @@ oracleProperty<ChainHistory, readonly Entry[]>({
         statement:
             'For every endpoint and every chain of fields/exclude/where/orderBy/search/limit/offset calls, valid or not, the build() of each query the chain makes (read when it is made) is `fields <paths>;` with the paths of the last fields() call, a repeated path kept at its first position, or `id` when none was called; then, each only when set by the last call for it, `exclude <paths>;` (the paths of the last exclude() call, a repeated path kept at its first position), `search <JSON string literal>;`, `where <clause>;` (cleared by a callback that returns undefined), `sort <path> <direction>;`, `limit <n>;` and `offset <n>;`, in that order; its buildCount() is the search and where clauses alone in that order, or the empty string; a rejected call leaves the chain on the query it was called on; and building sends no request.',
         authority:
-            'tests/query.test.ts "builds a filter and sort against fields that are not selected without any I/O", "replaces each setting explicitly and removes a filter when it becomes undefined", "quotes a search value as data instead of accepting injected clauses", "allows search only on documented searchable endpoints", "serializes exclude() clauses, deduplicates paths, and rejects wildcards", "executes POST /v4/{endpoint}/count via count() and builds count bodies without fields/sort/limit"; JSDoc of fields ("Replace the selected fields"), exclude ("Replaces any previously excluded paths"), where ("Returning undefined removes the existing filter"), orderBy ("Replace the APICalypse sort clause"), build ("Serialize the APICalypse request body synchronously without fetching"), buildCount ("Includes only search and where clauses"; "empty string when no filter or search is set").',
+            'JSDoc of fields ("Replace the selected fields"), exclude ("Replaces any previously excluded paths"), where ("Returning undefined removes the existing filter"), orderBy ("Replace the APICalypse sort clause"), search (searchable endpoints), build ("Serialize the APICalypse request body synchronously without fetching"), buildCount ("Includes only search and where clauses"; "empty string when no filter or search is set").',
         limits: 'Filters are eq(id, n) and sorts a single field: their grammar is the expressions oracle\'s law. An empty search text is written as `search "";`; nothing decides whether it should be refused.',
     },
     histories: chainHistories,
     reached: chainReach,
     model: chainModel,
     driver: runChain,
-    check: lawCheck('query/build-text', isText),
+    check: traceCheck('query/build-text', isText),
     calibrations: [
         {
             name: 'search written after where',
@@ -751,15 +724,14 @@ oracleProperty<ChainHistory, readonly Entry[]>({
     law: {
         statement:
             'For every chain of query/build-text, and a second chain started from any earlier query of it, every query read again after both chains are made still builds the text and count text it had when it was made: no call changes the query it is called on or any other query.',
-        authority:
-            'tests/query.test.ts "preserves reusable queries across concurrent branches and repeated requests"; JSDoc of IgdbQuery ("A reusable, immutable query").',
+        authority: 'JSDoc of IgdbQuery ("A reusable, immutable query").',
         limits: 'Immutability is observed through build(), buildCount() and, in query/execute, the request; private fields are not inspected.',
     },
     histories: chainHistories,
     reached: chainReach,
     model: chainModel,
     driver: runChain,
-    check: lawCheck('query/immutable', isLater),
+    check: traceCheck('query/immutable', isLater),
     calibrations: [
         {
             name: 'branch writes through to its base',
@@ -781,14 +753,14 @@ oracleProperty<ChainHistory, readonly Entry[]>({
         statement:
             'For every call of query/build-text, fields() throws TypeError when given no paths or any path that is not a string of lower-case names joined by dots, `*`, or such a path ending in `.*`; exclude() throws TypeError when given no paths or any path that is not a string of lower-case names joined by dots; where() and orderBy() throw TypeError when not given a function; search() throws TypeError on an endpoint outside characters, collections, games, platforms, search and themes, when not given a string, or when given a string IGDB cannot take (a C0 control character other than tab, line feed and carriage return, DEL, or a lone surrogate); limit() throws RangeError unless given an integer from 1 to 500, and offset() unless given a nonnegative safe integer; every other call returns a query.',
         authority:
-            'tests/query.test.ts "rejects malformed field paths and noninteger pagination from JavaScript callers", "allows search only on documented searchable endpoints", "serializes exclude() clauses, deduplicates paths, and rejects wildcards"; tests/expressions.test.ts "rejects control characters"; JSDoc of fields, exclude ("Wildcards (\'*\') are not allowed"), search, limit ("Integer between 1 and 500") and offset ("Non-negative safe integer offset").',
+            'JSDoc of fields, exclude ("Wildcards (\'*\') are not allowed"), search (searchable endpoints and string validation), limit ("Integer between 1 and 500") and offset ("Non-negative safe integer offset").',
         limits: 'Non-number page sizes and offsets are not generated. The error messages are not part of the law.',
     },
     histories: chainHistories,
     reached: chainReach,
     model: chainModel,
     driver: runChain,
-    check: lawCheck('query/invalid-arguments', isOutcome),
+    check: traceCheck('query/invalid-arguments', isOutcome),
     calibrations: [
         {
             name: 'search allowed everywhere',
@@ -868,7 +840,7 @@ const INVALID_RESPONSE = { class: 'IgdbError', code: 'INVALID_RESPONSE', phase: 
 
 function executeModel(plan: ExecuteHistory): readonly Entry[] {
     const settings = finalSettings(plan.steps, plan.endpoint)
-    // Only arrays whose every item is an object (not null, not an array) are records (tests/query.test.ts).
+    // Only arrays whose every item is an object (not null, not an array) are records.
     const result: { resolved: unknown } | { rejected: unknown } =
         plan.response === 'records'
             ? { resolved: plan.records.map((record) => ({ ...record })) }
@@ -955,19 +927,15 @@ async function runExecute(plan: ExecuteHistory, observe: Observe): Promise<void>
             result = { rejected: describe(error) }
         }
         const request = transport.requests[index]
-        observe(
+        observeRequest(
+            observe,
             `request ${index}`,
-            request && {
-                endpoint: request.endpoint,
-                body: request.body,
-                options:
-                    request.options === undefined
-                        ? 'none'
-                        : request.options === given
-                          ? 'the caller options'
-                          : 'other options',
-                plan: request.plan,
-            },
+            request,
+            request?.options === undefined
+                ? 'none'
+                : request.options === given
+                  ? 'the caller options'
+                  : 'other options',
         )
         observe(`result ${index}`, result)
     }
@@ -992,7 +960,7 @@ oracleProperty<ExecuteHistory, readonly Entry[]>({
         statement:
             "For every chain of query/build-text, transport response and sequence of runs, nothing is requested before a run; each execute(options), await, or then() sends exactly one request with the query's endpoint, its build() text, the caller's options (none for await and then), and the plan { endpoint, fields, exclude, where, orderBy, search, limit, offset } holding the query's paths, the filter and sort as structured expressions, the raw search text, and the page settings; it resolves to the response when the response is an array whose every item is a non-null, non-array object, rejects with the transport's own error when the transport rejects, and otherwise rejects with IgdbError code INVALID_RESPONSE, phase 'request', and no status; then(onFulfilled, onRejected) settles with what the matching callback returns, and then() without callbacks settles as execute() does.",
         authority:
-            'tests/query.test.ts "posts the query to its endpoint and keeps the returned JSON shape", "fetches on every await while an execute Promise shares its result", "chains then callbacks with normal Promise fulfillment and rejection semantics", "rejects an unexpected query result shape", "returns an empty page as an empty array"; JSDoc of execute and then ("Each call fetches again"); src/emulator-bridge.ts QueryPlan.',
+            'JSDoc of execute and then ("Each call fetches again") in src/query.ts; src/emulator-bridge.ts QueryPlan.',
         limits: "The transport is a recording stand-in: HTTP, tokens, retries and timeouts are the transport oracle's laws. Records are compared by value; whether the same array object is returned is not part of the law.",
     },
     histories: {
@@ -1010,55 +978,16 @@ oracleProperty<ExecuteHistory, readonly Entry[]>({
         runs: 100,
         fixedSeeds: SEEDS,
         states: EXECUTE_STATES,
-        constructed: [
-            {
-                name: 'records',
-                enters: ['records'],
-                build: (base: ExecuteHistory): ExecuteHistory => ({
-                    ...base,
-                    response: 'records',
-                    records: [{ id: 7, name: 'Game' }],
-                }),
-            },
-            {
-                name: 'invalid response',
-                enters: ['invalid response'],
-                build: (base: ExecuteHistory): ExecuteHistory => ({ ...base, response: 'array holding null' }),
-            },
-            {
-                name: 'transport rejects',
-                enters: ['transport rejects'],
-                build: (base: ExecuteHistory): ExecuteHistory => ({ ...base, response: 'transport rejects' }),
-            },
-            {
-                name: 'empty page',
-                enters: ['empty page'],
-                build: (base: ExecuteHistory): ExecuteHistory => ({ ...base, response: 'empty array' }),
-            },
-            {
-                name: 'caller options',
-                enters: ['caller options'],
-                build: (base: ExecuteHistory): ExecuteHistory => ({ ...base, options: 'signal', runs: ['execute'] }),
-            },
-            {
-                name: 'awaited twice',
-                enters: ['awaited twice'],
-                build: (base: ExecuteHistory): ExecuteHistory => ({ ...base, runs: ['await', 'await'] }),
-            },
-            {
-                name: 'then with callbacks',
-                enters: ['then with callbacks'],
-                build: (base: ExecuteHistory): ExecuteHistory => ({
-                    ...base,
-                    runs: ['then with callbacks', 'then without callbacks'],
-                }),
-            },
-            {
-                name: 'every clause',
-                enters: ['every clause'],
-                build: (base: ExecuteHistory): ExecuteHistory => ({ ...base, endpoint: 'games', steps: EVERY_CLAUSE }),
-            },
-        ],
+        constructed: patchCases<ExecuteHistory>([
+            ['records', { response: 'records', records: [{ id: 7, name: 'Game' }] }],
+            ['invalid response', { response: 'array holding null' }],
+            ['transport rejects', { response: 'transport rejects' }],
+            ['empty page', { response: 'empty array' }],
+            ['caller options', { options: 'signal', runs: ['execute'] }],
+            ['awaited twice', { runs: ['await', 'await'] }],
+            ['then with callbacks', { runs: ['then with callbacks', 'then without callbacks'] }],
+            ['every clause', { endpoint: 'games', steps: EVERY_CLAUSE }],
+        ]),
     },
     reached: (plan) => {
         const settings = finalSettings(plan.steps, plan.endpoint)
@@ -1086,7 +1015,7 @@ oracleProperty<ExecuteHistory, readonly Entry[]>({
     },
     model: executeModel,
     driver: runExecute,
-    check: (_plan, observations, expected) => compareTrace('query/execute', observations, expected),
+    check: traceCheck('query/execute'),
     calibrations: [
         {
             name: 'null record accepted',
@@ -1147,7 +1076,7 @@ const COUNT_VALUES: Record<Exclude<CountResponse, 'transport rejects'>, (value: 
     'string count': (value) => ({ count: String(value) }),
     missing: () => ({ total: 1 }),
     'inherited count': (value) => Object.create({ count: value }) as unknown,
-    array: (value) => [{ count: value }],
+    array: (value) => Object.assign([] as unknown[], { count: value }),
     null: () => null,
     number: (value) => value,
 }
@@ -1163,7 +1092,7 @@ const countPlanOf = (settings: Settings, at: Endpoint): unknown => ({
 
 function countModel(plan: CountHistory): readonly Entry[] {
     const settings = finalSettings(plan.steps, plan.endpoint)
-    // The search endpoint has no /count (tests/query.test.ts "rejects search().count()").
+    // The search endpoint has no /count (JSDoc of count).
     if (plan.endpoint === 'search')
         return [
             ['request', undefined],
@@ -1218,19 +1147,11 @@ async function runCount(plan: CountHistory, observe: Observe): Promise<void> {
         }
     }
     const request = transport.requests[0]
-    observe(
+    observeRequest(
+        observe,
         'request',
-        request && {
-            endpoint: request.endpoint,
-            body: request.body,
-            options:
-                request.options === undefined
-                    ? 'none'
-                    : request.options === given
-                      ? 'the caller options'
-                      : 'other options',
-            plan: request.plan,
-        },
+        request,
+        request?.options === undefined ? 'none' : request.options === given ? 'the caller options' : 'other options',
     )
     observe('result', result)
     observe('requests', transport.requests.length)
@@ -1243,7 +1164,7 @@ oracleProperty<CountHistory, readonly Entry[]>({
         statement:
             "For every chain of query/build-text on an endpoint other than search, every count response and options, count(options) sends exactly one request to `<endpoint>/count` with the query's buildCount() text, the caller's options, and the plan { mode: 'count', endpoint, fields, where, search }; it resolves to the count when the response is a non-array object whose own count is a nonnegative safe integer, rejects with the transport's own error when the transport rejects, and otherwise rejects with IgdbError code INVALID_RESPONSE, phase 'request', and no status. On the search endpoint count() rejects with TypeError and sends nothing.",
         authority:
-            'tests/query.test.ts "executes POST /v4/{endpoint}/count via count() and builds count bodies without fields/sort/limit", "rejects malformed count() responses with INVALID_RESPONSE", "validates paginate() synchronously, forwards retry options, and rejects search().count()"; JSDoc of count ("Count matching records via POST /v4/{endpoint}/count"; "Uses only the configured where and search clauses"; "@throws {IgdbError} When ... { count } response validation fails"); src/emulator-bridge.ts QueryPlan.mode.',
+            'JSDoc of count ("Count matching records via POST /v4/{endpoint}/count"; "Uses only the configured where and search clauses"; "@throws {IgdbError} When ... { count } response validation fails"); src/emulator-bridge.ts QueryPlan.mode.',
         limits: 'The transport is a recording stand-in. Whether an inherited count should count is read from the current design: only an own count does.',
     },
     histories: {
@@ -1258,54 +1179,26 @@ oracleProperty<CountHistory, readonly Entry[]>({
         fixedSeeds: SEEDS,
         states: ['counted', 'zero', 'largest count', 'invalid count', 'inherited count', 'search endpoint', 'filtered'],
         constructed: [
+            ...patchCases<CountHistory>([
+                [
+                    'counted',
+                    { endpoint: 'games', steps: EVERY_CLAUSE, response: 'count with other keys' },
+                    ['filtered'],
+                ],
+                ['zero', { endpoint: 'games', response: 'count', value: 0 }, ['counted']],
+                [
+                    'largest count',
+                    { endpoint: 'covers', response: 'count', value: Number.MAX_SAFE_INTEGER },
+                    ['counted'],
+                ],
+                ['invalid count', { endpoint: 'games', response: 'fraction' }],
+                ['inherited count', { endpoint: 'games', response: 'inherited count' }, ['invalid count']],
+                ['search endpoint', { endpoint: 'search', response: 'count' }],
+            ]),
             {
-                name: 'counted',
-                enters: ['counted', 'filtered'],
-                build: (base: CountHistory): CountHistory => ({
-                    ...base,
-                    endpoint: 'games',
-                    steps: EVERY_CLAUSE,
-                    response: 'count with other keys',
-                }),
-            },
-            {
-                name: 'zero',
-                enters: ['counted', 'zero'],
-                build: (base: CountHistory): CountHistory => ({
-                    ...base,
-                    endpoint: 'games',
-                    response: 'count',
-                    value: 0,
-                }),
-            },
-            {
-                name: 'largest count',
-                enters: ['counted', 'largest count'],
-                build: (base: CountHistory): CountHistory => ({
-                    ...base,
-                    endpoint: 'covers',
-                    response: 'count',
-                    value: Number.MAX_SAFE_INTEGER,
-                }),
-            },
-            {
-                name: 'invalid count',
+                name: 'array count',
                 enters: ['invalid count'],
-                build: (base: CountHistory): CountHistory => ({ ...base, endpoint: 'games', response: 'fraction' }),
-            },
-            {
-                name: 'inherited count',
-                enters: ['invalid count', 'inherited count'],
-                build: (base: CountHistory): CountHistory => ({
-                    ...base,
-                    endpoint: 'games',
-                    response: 'inherited count',
-                }),
-            },
-            {
-                name: 'search endpoint',
-                enters: ['search endpoint'],
-                build: (base: CountHistory): CountHistory => ({ ...base, endpoint: 'search', response: 'count' }),
+                build: (base: CountHistory): CountHistory => ({ ...base, endpoint: 'games', response: 'array' }),
             },
         ],
     },
@@ -1324,7 +1217,7 @@ oracleProperty<CountHistory, readonly Entry[]>({
     },
     model: countModel,
     driver: runCount,
-    check: (_plan, observations, expected) => compareTrace('query/count', observations, expected),
+    check: traceCheck('query/count'),
     calibrations: [
         {
             name: 'count body with the page settings',
@@ -1388,41 +1281,41 @@ const maxPagesChoice = fc.oneof(
     fc.integer({ min: 1, max: 4 }),
     fc.constantFrom<MaxPagesChoice>(0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY),
 )
-const paginateOptions: fc.Arbitrary<PaginateOptionsChoice> = fc.oneof(
-    { weight: 1, arbitrary: fc.record({ kind: fc.constant('none' as const) }) },
-    {
-        weight: 1,
-        arbitrary: fc.record({
+const paginateOptions: fc.Arbitrary<PaginateOptionsChoice> = weighted(
+    [1, fc.record({ kind: fc.constant('none' as const) })],
+    [
+        1,
+        fc.record({
             kind: fc.constant('not an object' as const),
             value: fc.constantFrom('null' as const, 'string' as const, 'array' as const, 'number' as const),
         }),
-    },
-    {
-        weight: 6,
-        arbitrary: fc.record({
+    ],
+    [
+        6,
+        fc.record({
             kind: fc.constant('object' as const),
             pageSize: pageSizeChoice,
             maxPages: maxPagesChoice,
             extra: fc.constantFrom<OptionsKind>('none', 'timeout', 'signal'),
         }),
-    },
+    ],
 )
-const pageAnswer: fc.Arbitrary<PageAnswer> = fc.oneof(
-    { weight: 8, arbitrary: fc.record({ kind: fc.constant('records' as const), count: fc.nat({ max: 5 }) }) },
-    { weight: 1, arbitrary: fc.record({ kind: fc.constant('invalid' as const) }) },
-    { weight: 1, arbitrary: fc.record({ kind: fc.constant('rejects' as const) }) },
+const pageAnswer: fc.Arbitrary<PageAnswer> = weighted(
+    [8, fc.record({ kind: fc.constant('records' as const), count: fc.nat({ max: 5 }) })],
+    [1, fc.record({ kind: fc.constant('invalid' as const) })],
+    [1, fc.record({ kind: fc.constant('rejects' as const) })],
 )
 // The chain of a paginated query: pagination steps first weigh more, so a query often has its own limit or offset.
-const paginateStep: fc.Arbitrary<Step> = fc.oneof(
-    { weight: 3, arbitrary: fc.record({ kind: fc.constant('limit' as const), count: fc.integer({ min: 1, max: 4 }) }) },
-    {
-        weight: 3,
-        arbitrary: fc.record({
+const paginateStep: fc.Arbitrary<Step> = weighted(
+    [3, fc.record({ kind: fc.constant('limit' as const), count: fc.integer({ min: 1, max: 4 }) })],
+    [
+        3,
+        fc.record({
             kind: fc.constant('offset' as const),
             count: fc.oneof(fc.integer({ min: 0, max: 9 }), fc.constant(NEAR_END)),
         }),
-    },
-    { weight: 2, arbitrary: step },
+    ],
+    [2, step],
 )
 
 const NOT_AN_OBJECT: Record<'null' | 'string' | 'array' | 'number', unknown> = {
@@ -1564,15 +1457,7 @@ async function runPaginate(plan: PaginateHistory, observe: Observe): Promise<voi
     try {
         for await (const page of pages) {
             const request = transport.requests[index]
-            observe(
-                `request ${index}`,
-                request && {
-                    endpoint: request.endpoint,
-                    body: request.body,
-                    options: optionsOf(request),
-                    plan: request.plan,
-                },
-            )
+            observeRequest(observe, `request ${index}`, request, request && optionsOf(request))
             observe(`page ${index}`, page)
             index += 1
             if (index >= plan.consume) {
@@ -1586,12 +1471,7 @@ async function runPaginate(plan: PaginateHistory, observe: Observe): Promise<voi
     // Requests whose page was not yielded (an empty page, or one that failed) are read after the walk.
     for (; index < transport.requests.length; index += 1) {
         const request = transport.requests[index]!
-        observe(`request ${index}`, {
-            endpoint: request.endpoint,
-            body: request.body,
-            options: optionsOf(request),
-            plan: request.plan,
-        })
+        observeRequest(observe, `request ${index}`, request, optionsOf(request))
     }
     observe('end', end)
     observe('requests', transport.requests.length)
@@ -1617,7 +1497,7 @@ oracleProperty<PaginateHistory, readonly Entry[]>({
         statement:
             "For every chain of query/build-text, paginate options and sequence of page answers, paginate(options) throws TypeError when options is given and is not a plain object, and RangeError when the page size (options.pageSize, else the query's limit, else 500) is not an integer from 1 to 500 or a given maxPages is not a positive safe integer, sending nothing; otherwise it sends nothing until iterated, and then requests one page at a time with the query's text at `limit <page size>` and the running offset (starting at the query's offset, and without an offset clause while the query has none and the offset is 0), carrying the caller's other request options, yields each non-empty page, and stops after an empty page (which it does not yield), after a page shorter than the page size, after maxPages pages, when the next offset would pass Number.MAX_SAFE_INTEGER, or when the consumer stops; a failed page ends the walk with that page's error.",
         authority:
-            'JSDoc of paginate in src/query.ts ("Stops when IGDB returns fewer records than pageSize, an empty page, or maxPages is reached"; "@throws {RangeError} When pageSize is outside 1–500 or maxPages is not a positive safe integer") and PaginateOptions ("Defaults to the query\'s .limit() or 500"); tests/query.test.ts "iterates across multiple pages with paginate() and respects maxPages and initial offset", "validates paginate() synchronously, forwards retry options, and rejects search().count()".',
+            'JSDoc of paginate in src/query.ts ("Stops when IGDB returns fewer records than pageSize, an empty page, or maxPages is reached"; "@throws {RangeError} When pageSize is outside 1–500 or maxPages is not a positive safe integer") and PaginateOptions ("Defaults to the query\'s .limit() or 500", "Respects query.limit(), query.offset(), and RequestOptions").',
         limits: 'Stopping before the offset passes Number.MAX_SAFE_INTEGER is the current design. Non-number and null pageSize or maxPages are not generated. Requests are compared by their text, options and plan: the records come from a stand-in transport.',
     },
     histories: {
@@ -1631,12 +1511,10 @@ oracleProperty<PaginateHistory, readonly Entry[]>({
         runs: 150,
         fixedSeeds: SEEDS,
         states: PAGINATE_STATES,
-        constructed: [
-            {
-                name: 'several pages',
-                enters: ['several pages', 'short page ends the walk'],
-                build: (base: PaginateHistory): PaginateHistory => ({
-                    ...base,
+        constructed: patchCases<PaginateHistory>([
+            [
+                'several pages',
+                {
                     endpoint: 'games',
                     steps: [],
                     options: { kind: 'object', pageSize: 2, maxPages: 'absent', extra: 'signal' },
@@ -1646,24 +1524,22 @@ oracleProperty<PaginateHistory, readonly Entry[]>({
                         { kind: 'records', count: 1 },
                     ],
                     consume: 8,
-                }),
-            },
-            {
-                name: 'empty page ends the walk',
-                enters: ['empty page ends the walk', 'page size from the query limit'],
-                build: (base: PaginateHistory): PaginateHistory => ({
-                    ...base,
+                },
+                ['short page ends the walk'],
+            ],
+            [
+                'empty page ends the walk',
+                {
                     steps: [{ kind: 'limit', count: 3 }],
                     options: { kind: 'none' },
                     pages: [{ kind: 'records', count: 3 }],
                     consume: 8,
-                }),
-            },
-            {
-                name: 'maxPages reached',
-                enters: ['maxPages reached', 'starts at the query offset'],
-                build: (base: PaginateHistory): PaginateHistory => ({
-                    ...base,
+                },
+                ['page size from the query limit'],
+            ],
+            [
+                'maxPages reached',
+                {
                     steps: [{ kind: 'offset', count: 1 }],
                     options: { kind: 'object', pageSize: 2, maxPages: 1, extra: 'timeout' },
                     pages: [
@@ -1671,13 +1547,12 @@ oracleProperty<PaginateHistory, readonly Entry[]>({
                         { kind: 'records', count: 2 },
                     ],
                     consume: 8,
-                }),
-            },
-            {
-                name: 'consumer stops',
-                enters: ['consumer stops'],
-                build: (base: PaginateHistory): PaginateHistory => ({
-                    ...base,
+                },
+                ['starts at the query offset'],
+            ],
+            [
+                'consumer stops',
+                {
                     steps: [],
                     options: { kind: 'object', pageSize: 1, maxPages: 'undefined', extra: 'none' },
                     pages: [
@@ -1686,13 +1561,11 @@ oracleProperty<PaginateHistory, readonly Entry[]>({
                         { kind: 'records', count: 1 },
                     ],
                     consume: 2,
-                }),
-            },
-            {
-                name: 'offset at the end of the range',
-                enters: ['offset at the end of the range', 'starts at the query offset'],
-                build: (base: PaginateHistory): PaginateHistory => ({
-                    ...base,
+                },
+            ],
+            [
+                'offset at the end of the range',
+                {
                     steps: [{ kind: 'offset', count: NEAR_END }],
                     options: { kind: 'object', pageSize: 2, maxPages: 'absent', extra: 'none' },
                     pages: [
@@ -1701,27 +1574,19 @@ oracleProperty<PaginateHistory, readonly Entry[]>({
                         { kind: 'records', count: 2 },
                     ],
                     consume: 8,
-                }),
-            },
-            {
-                name: 'failed page',
-                enters: ['failed page'],
-                build: (base: PaginateHistory): PaginateHistory => ({
-                    ...base,
+                },
+                ['starts at the query offset'],
+            ],
+            [
+                'failed page',
+                {
                     options: { kind: 'object', pageSize: 1, maxPages: 'absent', extra: 'none' },
                     pages: [{ kind: 'records', count: 1 }, { kind: 'invalid' }],
                     consume: 8,
-                }),
-            },
-            {
-                name: 'options rejected',
-                enters: ['options rejected'],
-                build: (base: PaginateHistory): PaginateHistory => ({
-                    ...base,
-                    options: { kind: 'object', pageSize: 0, maxPages: 'absent', extra: 'none' },
-                }),
-            },
-        ],
+                },
+            ],
+            ['options rejected', { options: { kind: 'object', pageSize: 0, maxPages: 'absent', extra: 'none' } }],
+        ]),
     },
     reached: (plan) => {
         const expected = paginateModel(plan)
@@ -1765,7 +1630,7 @@ oracleProperty<PaginateHistory, readonly Entry[]>({
     },
     model: paginateModel,
     driver: runPaginate,
-    check: (_plan, observations, expected) => compareTrace('query/paginate', observations, expected),
+    check: traceCheck('query/paginate'),
     calibrations: [
         {
             // A walk that yields the empty page too.

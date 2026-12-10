@@ -25,7 +25,7 @@ callback that is no function or returns no object of sub-queries made by this ca
 errors of the calls inside the callback; a RangeError for no entry or more than 10. Each run sends one request with the
 text and the structured plan, and resolves to an object of the entries' rows and counts taken from the reply items with
 the same own name, or rejects with IgdbError INVALID_RESPONSE (IGDB API docs "Multi-Query"; JSDoc of multiquery,
-IgdbMultiQuery and MultiqueryBuilder; README; tests/multiquery.test.ts; maintainer decisions B6 and C6). On an emulator
+IgdbMultiQuery and MultiqueryBuilder; README; maintainer decisions B6 and C6). On an emulator
 client each entry answers as its query or count alone would.
 
 How the oracle knows. The sub-query calls are plain records; the model writes their texts and plans with the documented
@@ -35,37 +35,32 @@ entry alone on the same emulator.
 Limits. Which error is thrown when several apply, and the messages, are outside the laws (B6). Sub-query clause grammar
 beyond the calls here (field paths, filters, strings) is the query and expressions oracles' law.
 */
-import { oracleProperty, type Observation } from '@tanstack/oracles'
+import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 
 import { createIgdbEmulator } from '../../src/emulator.ts'
 import { asc, desc, eq, gte } from '../../src/expressions.ts'
-import { createIgdbClient, IgdbError } from '../../src/index.ts'
+import { createIgdbClient } from '../../src/index.ts'
 import { createMultiQuery, getMultiQueryEntries } from '../../src/multiquery.ts'
 import { createQuery, getQuerySnapshot } from '../../src/query.ts'
 import type { Transport } from '../../src/transport.ts'
-import { compareTrace, errorClass, outcome, replaceAt, SEEDS, type Entry } from './support.ts'
-
-// When several errors are owed, any one of them is the law's answer (B6): settle a choice on the observed one.
-function settleChoices(observations: ReadonlyArray<Observation>, expected: readonly Entry[]): readonly Entry[] {
-    return expected.map(([checkpoint, value]): Entry => {
-        const observed = observations.find((entry) => entry.checkpoint === checkpoint)?.value
-        const choices =
-            typeof value === 'object' && value !== null && 'oneOf' in value ? (value.oneOf as unknown[]) : undefined
-        return choices !== undefined && choices.some((choice) => JSON.stringify(choice) === JSON.stringify(observed))
-            ? [checkpoint, observed]
-            : [checkpoint, value]
-    })
-}
-const choice = (answers: readonly unknown[]): unknown => {
-    const unique = [...new Map(answers.map((answer) => [JSON.stringify(answer), answer])).values()]
-    return unique.length === 1 ? unique[0] : { oneOf: unique }
-}
-function ownCopy(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(ownCopy)
-    if (typeof value !== 'object' || value === null) return value
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, ownCopy(entry)]))
-}
+import { describeIgdbError, igdbFailure } from './client-support.ts'
+import {
+    compareTrace,
+    errorClass,
+    oneOfChoices,
+    outcome,
+    ownCopy,
+    replaceAt,
+    SEEDS,
+    settleChoices,
+    settledTraceCheck,
+    traceCheck,
+    weighted,
+    type Entry,
+    type LooseFields,
+    type Observe,
+} from './support.ts'
 
 // ---------------------------------------------------------------------------------------------------------------
 // Sub-queries: plain call records.
@@ -104,17 +99,11 @@ const call: fc.Arbitrary<Call> = fc.oneof(
     fc.record({ kind: fc.constant('search' as const), text: fc.constantFrom('Alpha', 'a"b', 'mma') }),
     fc.record({
         kind: fc.constant('limit' as const),
-        count: fc.oneof(
-            { weight: 12, arbitrary: fc.integer({ min: 1, max: 3 }) },
-            { weight: 1, arbitrary: fc.constantFrom(0, 501, 1.5) },
-        ),
+        count: weighted([12, fc.integer({ min: 1, max: 3 })], [1, fc.constantFrom(0, 501, 1.5)]),
     }),
     fc.record({
         kind: fc.constant('offset' as const),
-        count: fc.oneof(
-            { weight: 12, arbitrary: fc.integer({ min: 0, max: 2 }) },
-            { weight: 1, arbitrary: fc.constantFrom(-1, 0.5) },
-        ),
+        count: weighted([12, fc.integer({ min: 0, max: 2 })], [1, fc.constantFrom(-1, 0.5)]),
     }),
 )
 
@@ -241,40 +230,40 @@ const NAMES_INVALID = [
     'del\u007f',
 ]
 const ENDPOINTS_VALID = ['games', 'platforms', 'covers', 'characters', 'search']
-const source: fc.Arbitrary<Source> = fc.oneof(
-    {
-        weight: 12,
-        arbitrary: fc.record({
+const source: fc.Arbitrary<Source> = weighted(
+    [
+        12,
+        fc.record({
             kind: fc.constant('q' as const),
             endpoint: fc.constantFrom<string | number>(...ENDPOINTS_VALID),
         }),
-    },
-    {
-        weight: 1,
-        arbitrary: fc.record({
+    ],
+    [
+        1,
+        fc.record({
             kind: fc.constant('q' as const),
             endpoint: fc.constantFrom<string | number>('not_an_endpoint', 'Games', 5),
         }),
-    },
-    {
-        weight: 4,
-        arbitrary: fc.record({
+    ],
+    [
+        4,
+        fc.record({
             kind: fc.constant('from' as const),
             endpoint: fc.constantFrom(...ENDPOINTS_VALID),
             before: fc.array(call, { maxLength: 2 }),
         }),
-    },
-    { weight: 3, arbitrary: fc.record({ kind: fc.constant('branch' as const), of: fc.nat({ max: 9 }) }) },
-    {
-        weight: 1,
-        arbitrary: fc.record({
+    ],
+    [3, fc.record({ kind: fc.constant('branch' as const), of: fc.nat({ max: 9 }) })],
+    [
+        1,
+        fc.record({
             kind: fc.constant('from no query' as const),
             value: fc.constantFrom('number' as const, 'object' as const, 'null' as const),
         }),
-    },
-    {
-        weight: 1,
-        arbitrary: fc.record({
+    ],
+    [
+        1,
+        fc.record({
             kind: fc.constant('not a sub-query' as const),
             value: fc.constantFrom(
                 'foreign' as const,
@@ -286,53 +275,48 @@ const source: fc.Arbitrary<Source> = fc.oneof(
                 'number' as const,
             ),
         }),
-    },
+    ],
 )
 const batchEntry = (name: fc.Arbitrary<string>): fc.Arbitrary<BatchEntry> =>
     fc.record({ name, source, calls: fc.array(call, { maxLength: 3 }), count: fc.boolean() })
 const batchHistory: fc.Arbitrary<BatchHistory> = fc.record({
-    callback: fc.oneof(
-        { weight: 24, arbitrary: fc.constant<Callback>('callback') },
-        {
-            weight: 1,
-            arbitrary: fc.constantFrom<Callback>(
+    callback: weighted(
+        [24, fc.constant<Callback>('callback')],
+        [
+            1,
+            fc.constantFrom<Callback>(
                 'no function',
                 'returns null',
                 'returns an array',
                 'returns text',
                 'returns empty text',
             ),
-        },
+        ],
     ),
-    entries: fc.oneof(
-        {
-            weight: 12,
-            arbitrary: fc.uniqueArray(batchEntry(fc.constantFrom(...NAMES_VALID)), {
+    entries: weighted(
+        [
+            12,
+            fc.uniqueArray(batchEntry(fc.constantFrom(...NAMES_VALID)), {
                 minLength: 1,
                 maxLength: 4,
                 selector: (entry) => entry.name,
             }),
-        },
-        {
-            weight: 2,
-            arbitrary: fc.uniqueArray(
-                batchEntry(
-                    fc.oneof(
-                        { weight: 3, arbitrary: fc.constantFrom(...NAMES_VALID) },
-                        { weight: 1, arbitrary: fc.constantFrom(...NAMES_INVALID) },
-                    ),
-                ),
+        ],
+        [
+            2,
+            fc.uniqueArray(
+                batchEntry(weighted([3, fc.constantFrom(...NAMES_VALID)], [1, fc.constantFrom(...NAMES_INVALID)])),
                 { minLength: 1, maxLength: 4, selector: (entry) => entry.name },
             ),
-        },
-        {
-            weight: 1,
-            arbitrary: fc.uniqueArray(batchEntry(fc.string({ unit: 'grapheme-ascii', minLength: 1, maxLength: 3 })), {
+        ],
+        [
+            1,
+            fc.uniqueArray(batchEntry(fc.string({ unit: 'grapheme-ascii', minLength: 1, maxLength: 3 })), {
                 minLength: 0,
                 maxLength: 12,
                 selector: (entry) => entry.name,
             }),
-        },
+        ],
     ),
 })
 
@@ -354,7 +338,9 @@ type Compiled = {
     readonly settings: Settings
     readonly count: boolean
 }
-type Built = { readonly built: readonly Compiled[] } | { readonly threw: unknown; readonly inCallback?: true }
+type Built =
+    | { readonly built: readonly Compiled[] }
+    | { readonly threw: string | readonly string[]; readonly inCallback?: true }
 
 // The settings of each entry's sub-query, in the callback's call order, or the errors the callback would throw.
 function compile(history: BatchHistory): Built {
@@ -374,12 +360,12 @@ function compile(history: BatchHistory): Built {
         made.push(current)
     }
     // The callback throws at its first error, so the calls after it never run.
-    if (errors.length > 0) return { threw: errors[0], inCallback: true }
+    if (errors.length > 0) return { threw: errors[0]!, inCallback: true }
     const names = history.entries.map((entry) => entry.name)
     const order = propertyOrder(names)
     if (order.length === 0 || order.length > 10) {
         const others = history.entries.some((entry, index) => !isValidName(entry.name) || made[index] === undefined)
-        return { threw: others ? { oneOf: ['RangeError', 'TypeError'] } : 'RangeError' }
+        return { threw: others ? ['RangeError', 'TypeError'] : 'RangeError' }
     }
     if (history.entries.some((entry, index) => !isValidName(entry.name) || made[index] === undefined))
         return { threw: 'TypeError' }
@@ -391,6 +377,8 @@ function compile(history: BatchHistory): Built {
         }),
     }
 }
+const createdChoice = (thrown: string | readonly string[]): unknown =>
+    Array.isArray(thrown) ? oneOfChoices(thrown.map((name) => ({ threw: name }))) : { threw: thrown }
 // The sub-query an entry starts from, or undefined for a value that is no sub-query (an error when it is used).
 function startOf(
     origin: Source,
@@ -430,7 +418,6 @@ const textOf = (built: readonly Compiled[]): string => built.map(lineOf).join('\
 // The driver's half of the sub-queries: the same records as real calls.
 
 type Loose = Record<string, (...args: readonly unknown[]) => Loose>
-type LooseFields = { readonly [name: string]: LooseFields }
 function callOn(query: Loose, step: Call): Loose {
     switch (step.kind) {
         case 'fields':
@@ -559,12 +546,11 @@ function foreignSubQuery(transport: Transport, count = false): () => unknown {
 // ---------------------------------------------------------------------------------------------------------------
 // multiquery/build.
 
-const describe = (error: unknown): string => errorClass(error)
 function buildModel(history: BatchHistory): readonly Entry[] {
     const compiled = compile(history)
     if ('threw' in compiled)
         return [
-            ['created', { threw: compiled.threw }],
+            ['created', createdChoice(compiled.threw)],
             ['requests', 0],
         ]
     const text = textOf(compiled.built)
@@ -578,7 +564,7 @@ function buildModel(history: BatchHistory): readonly Entry[] {
         ['requests', 0],
     ]
 }
-function runBuild(history: BatchHistory, observe: (checkpoint: string, value: unknown) => void): void {
+function runBuild(history: BatchHistory, observe: Observe): void {
     const transport = recordingTransport(() => Promise.reject(new Error('Building never sends a request.')))
     let batch: { build(): string }
     try {
@@ -587,7 +573,7 @@ function runBuild(history: BatchHistory, observe: (checkpoint: string, value: un
             callbackOf(history, transport, foreignSubQuery(transport), foreignSubQuery(transport, true)) as never,
         )
     } catch (error) {
-        observe('created', { threw: describe(error) })
+        observe('created', { threw: errorClass(error) })
         observe('requests', transport.requests.length)
         return
     }
@@ -610,17 +596,6 @@ function runBuild(history: BatchHistory, observe: (checkpoint: string, value: un
     observe('build again', batch.build())
     observe('requests', transport.requests.length)
 }
-const settleThrown = (observations: ReadonlyArray<Observation>, expected: readonly Entry[]): readonly Entry[] =>
-    expected.map(([checkpoint, value]): Entry => {
-        const thrown = (value as { threw?: unknown } | undefined)?.threw
-        if (checkpoint !== 'created' || typeof thrown !== 'object' || thrown === null) return [checkpoint, value]
-        const observed = (
-            observations.find((entry) => entry.checkpoint === checkpoint)?.value as { threw?: unknown } | undefined
-        )?.threw
-        return (thrown as { oneOf: unknown[] }).oneOf.includes(observed)
-            ? [checkpoint, { threw: observed }]
-            : [checkpoint, value]
-    })
 
 const ENTRY: BatchEntry = { name: 'items', source: { kind: 'q', endpoint: 'games' }, calls: [], count: false }
 const batchOf = (...entries: Partial<BatchEntry>[]): BatchHistory => ({
@@ -681,7 +656,7 @@ oracleProperty<BatchHistory, readonly Entry[]>({
         statement:
             "For every callback and every object of named sub-queries it returns (q(endpoint) chains, q.from(query) chains, branches of an earlier entry, counts, and values that are no sub-query of this callback), multiquery(callback) sends no request and either returns a batch whose build() (the same each time) is one line per entry in the object's property order (integer names first): `query {endpoint} \"{name}\" { {text} };` with the text the same calls would build on a query, or `query {endpoint}/count \"{name}\" { {count text} };` (`{}` when the count text is empty) for a count, the name written as a JSON string; or throws: a TypeError when the callback is no function or returns no object, a name is empty, __proto__, constructor or prototype or holds a control character, '\"', '\\\\', '{', '}' or ';', a value is no sub-query made by this callback, q() gets no IGDB endpoint, q.from() gets no client query, or count() is called on search; a RangeError for no entry or more than 10; the error of the first call inside the callback that throws; and either one when both a TypeError and a RangeError apply.",
         authority:
-            'IGDB API docs "Multi-Query" (up to 10 queries, `query {endpoint} "{name}" { ... };`); JSDoc of IgdbMultiQuery.build, IgdbSubQuery (mirrors IgdbQuery clauses; count()), MultiqueryBuilder (q.from imports a configured IgdbQuery) and createMultiQuery; README "multiquery"; tests/multiquery.test.ts "builds and executes a multiquery combining rows, count, and q.from()", "rejects empty batches, >10 queries, and foreign sub-queries", "rejects empty, syntax-breaking, and prototype-polluting multiquery keys"; maintainer decision B6.',
+            'IGDB API docs "Multi-Query" (up to 10 queries, `query {endpoint} "{name}" { ... };`); JSDoc of IgdbMultiQuery.build, IgdbSubQuery (mirrors IgdbQuery clauses; count()), MultiqueryBuilder (q.from imports a configured IgdbQuery) and createMultiQuery; README "multiquery"; maintainer decision B6.',
         limits: "Which error is thrown when several apply, and the messages, are outside the law (B6). The clause grammar of the calls is the query oracle's law; here the calls are a small set.",
     },
     histories: {
@@ -729,7 +704,7 @@ oracleProperty<BatchHistory, readonly Entry[]>({
                 build: () => batchOf({ name: 'items' }, { name: '10' }, { name: '2' }),
             },
             { name: 'ten', enters: ['several entries', 'ten entries'], build: () => batchOf(...TEN) },
-            { name: 'none', enters: ['no entries'], build: () => ({ callback: 'callback', entries: [] }) },
+            { name: 'none', enters: ['no entries'], build: () => batchOf() },
             {
                 name: 'eleven',
                 enters: ['too many entries'],
@@ -785,8 +760,7 @@ oracleProperty<BatchHistory, readonly Entry[]>({
     reached: buildReached,
     model: buildModel,
     driver: runBuild,
-    check: (_history, observations, expected) =>
-        compareTrace('multiquery/build', observations, settleThrown(observations, expected)),
+    check: settledTraceCheck('multiquery/build'),
     calibrations: [
         {
             name: 'the count written with fields',
@@ -892,24 +866,20 @@ const executeHistory: fc.Arbitrary<ExecuteHistory> = fc.record({
         maxLength: 4,
         selector: (entry) => entry.name,
     }),
-    reply: fc.oneof(
-        {
-            weight: 12,
-            arbitrary: fc.record({
-                items: fc.array(
-                    fc.oneof(
-                        { weight: 24, arbitrary: fc.constant<ItemKind>('answer') },
-                        { weight: 1, arbitrary: fc.constantFrom(...ITEM_KINDS) },
-                    ),
-                    { maxLength: 4 },
-                ),
+    reply: weighted(
+        [
+            12,
+            fc.record({
+                items: fc.array(weighted([24, fc.constant<ItemKind>('answer')], [1, fc.constantFrom(...ITEM_KINDS)]), {
+                    maxLength: 4,
+                }),
                 extra: fc.boolean(),
                 reversed: fc.boolean(),
             }),
-        },
-        {
-            weight: 1,
-            arbitrary: fc.record({
+        ],
+        [
+            1,
+            fc.record({
                 odd: fc.constantFrom(
                     'object' as const,
                     'null' as const,
@@ -919,7 +889,7 @@ const executeHistory: fc.Arbitrary<ExecuteHistory> = fc.record({
                     'name a number' as const,
                 ),
             }),
-        },
+        ],
     ),
     runs: fc.array(fc.constantFrom<Run>('execute', 'await', 'then'), { minLength: 1, maxLength: 2 }),
     options: fc.constantFrom('none' as const, 'timeout' as const),
@@ -967,7 +937,7 @@ function itemsOf(history: ExecuteHistory, built: readonly Compiled[]): Item[] | 
 // What crosses the wire: own fields only.
 const received = (item: Item, delivery: 'handed' | 'wire'): Item => (delivery === 'wire' ? { own: item.own } : item)
 
-const INVALID_RESPONSE = { class: 'IgdbError', code: 'INVALID_RESPONSE', phase: 'request', status: undefined }
+const INVALID_RESPONSE = igdbFailure('INVALID_RESPONSE')
 function answerOf(history: ExecuteHistory, built: readonly Compiled[]): unknown {
     const items = itemsOf(history, built)
     if (!Array.isArray(items)) return { rejected: INVALID_RESPONSE }
@@ -1000,7 +970,7 @@ function answerOf(history: ExecuteHistory, built: readonly Compiled[]): unknown 
 }
 function executeModel(history: ExecuteHistory): readonly Entry[] {
     const compiled = compile({ callback: 'callback', entries: history.entries })
-    if ('threw' in compiled) return [['created', compiled]]
+    if ('threw' in compiled) return [['created', createdChoice(compiled.threw)]]
     const built = compiled.built
     const plan = {
         mode: 'multiquery',
@@ -1029,6 +999,9 @@ function executeModel(history: ExecuteHistory): readonly Entry[] {
         ['callback calls', 1],
     ]
 }
+const ownItem = (item: Item): object =>
+    Object.assign(Object.create(item.inherited ?? Object.prototype) as object, structuredClone(item.own))
+
 function replyValue(history: ExecuteHistory, built: readonly Compiled[]): unknown {
     const items = itemsOf(history, built)
     if (!Array.isArray(items)) {
@@ -1040,19 +1013,10 @@ function replyValue(history: ExecuteHistory, built: readonly Compiled[]): unknow
         if (odd === 'nameless extra') return [{ result: [] }]
         return [{ name: 5, result: [] }]
     }
-    const value = items.map((item) =>
-        Object.assign(Object.create(item.inherited ?? Object.prototype) as object, structuredClone(item.own)),
-    )
+    const value = items.map(ownItem)
     return history.delivery === 'wire' ? JSON.parse(JSON.stringify(value)) : value
 }
-const describeError = (error: unknown): unknown =>
-    error instanceof IgdbError
-        ? { class: errorClass(error), code: error.code, phase: error.phase, status: error.status }
-        : { class: errorClass(error) }
-async function runExecute(
-    history: ExecuteHistory,
-    observe: (checkpoint: string, value: unknown) => void,
-): Promise<void> {
+async function runExecute(history: ExecuteHistory, observe: Observe): Promise<void> {
     const compiled = compile({ callback: 'callback', entries: history.entries })
     const built = 'built' in compiled ? compiled.built : []
     const transport = recordingTransport(() => Promise.resolve(replyValue(history, built)))
@@ -1085,11 +1049,11 @@ async function runExecute(
                       ? await batch
                       : await batch.then(
                             (resolved) => ({ through: { resolved: ownCopy(resolved) } }),
-                            (error: unknown) => ({ through: { rejected: describeError(error) } }),
+                            (error: unknown) => ({ through: { rejected: describeIgdbError(error) } }),
                         )
             answer = { resolved: run === 'then' ? value : ownCopy(value) }
         } catch (error) {
-            answer = { rejected: describeError(error) }
+            answer = { rejected: describeIgdbError(error) }
         }
         observe(
             `request ${index}`,
@@ -1129,7 +1093,7 @@ oracleProperty<ExecuteHistory, readonly Entry[]>({
         statement:
             'For every batch, reply and run (execute(options), await, then(onFulfilled, onRejected)), each run sends one request to multiquery with the batch text, the options of execute() (none for await and then), and the plan { mode: "multiquery", endpoint: "games", fields: ["id"], multiquery: [{ name, plan }] } with each entry\'s query or count plan; and it resolves to an object with, in the entries\' order, each count entry\'s count and each query entry\'s rows, taken from the reply item whose own name is the entry\'s name, when the reply is an array of objects whose own names are distinct strings, and each entry\'s item has an own count that is a non-negative safe integer (count) or an own array of objects named result (query); items for no entry are ignored; any other reply rejects with IgdbError INVALID_RESPONSE. then() settles with what its callbacks return.',
         authority:
-            'IGDB API docs "Multi-Query" (the reply is an array of { name, result } or { name, count }); JSDoc of IgdbMultiQuery.execute ("An object mapping each requested key to its rows array or count number"; @throws IgdbError when response shape validation fails) and then ("Each call fetches again"); tests/multiquery.test.ts "builds and executes a multiquery combining rows, count, and q.from()"; maintainer decision C6 (inherited properties are not read).',
+            'IGDB API docs "Multi-Query" (the reply is an array of { name, result } or { name, count }); JSDoc of IgdbMultiQuery.execute ("An object mapping each requested key to its rows array or count number"; @throws IgdbError when response shape validation fails) and then ("Each call fetches again"); maintainer decision C6 (inherited properties are not read).',
         limits: 'The transport is a recording stand-in: how a request travels and fails is the transport law.',
     },
     histories: {
@@ -1195,7 +1159,7 @@ oracleProperty<ExecuteHistory, readonly Entry[]>({
     },
     model: executeModel,
     driver: runExecute,
-    check: (_history, observations, expected) => compareTrace('multiquery/execute', observations, expected),
+    check: traceCheck('multiquery/execute'),
     calibrations: [
         {
             name: 'an inherited name matched',
@@ -1241,22 +1205,22 @@ const emulatorHistory: fc.Arbitrary<EmulatorHistory> = fc.record({
     entries: fc.uniqueArray(
         fc.record({
             name: fc.constantFrom(...NAMES_VALID),
-            source: fc.oneof(
-                {
-                    weight: 4,
-                    arbitrary: fc.record({
+            source: weighted(
+                [
+                    4,
+                    fc.record({
                         kind: fc.constant('q' as const),
                         endpoint: fc.constantFrom<string | number>(...ENDPOINTS_VALID),
                     }),
-                },
-                {
-                    weight: 1,
-                    arbitrary: fc.record({
+                ],
+                [
+                    1,
+                    fc.record({
                         kind: fc.constant('from' as const),
                         endpoint: fc.constantFrom(...ENDPOINTS_VALID),
                         before: fc.array(call, { maxLength: 2 }),
                     }),
-                },
+                ],
             ),
             calls: fc.array(call, { maxLength: 3 }),
             count: fc.boolean(),
@@ -1266,10 +1230,7 @@ const emulatorHistory: fc.Arbitrary<EmulatorHistory> = fc.record({
     onQuery: fc.boolean(),
 })
 type Alone = { readonly name: string; readonly answer: unknown }
-async function runEmulator(
-    history: EmulatorHistory,
-    observe: (checkpoint: string, value: unknown) => void,
-): Promise<void> {
+async function runEmulator(history: EmulatorHistory, observe: Observe): Promise<void> {
     const contexts: unknown[] = []
     const emulator = createIgdbEmulator({
         mode: 'replace',
@@ -1294,7 +1255,7 @@ async function runEmulator(
             resolved: ownCopy(await client.multiquery(inner as never)),
         }
     } catch (error) {
-        answer = { rejected: describeError(error) }
+        answer = { rejected: describeIgdbError(error) }
     }
     const batchContexts = contexts.splice(0)
     const alone: Alone[] = []
@@ -1322,7 +1283,7 @@ async function settleAlone(query: Loose, count: boolean): Promise<unknown> {
         const value: unknown = await Promise.resolve<unknown>(count ? query.count!() : query)
         return { resolved: ownCopy(value) }
     } catch (error) {
-        return { rejected: describeError(error) }
+        return { rejected: describeIgdbError(error) }
     }
 }
 oracleProperty<EmulatorHistory, readonly Entry[]>({
@@ -1332,7 +1293,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
         statement:
             'For every batch of sub-queries and counts on an emulator client, the batch resolves to an object with each entry\'s answer when it runs alone on the same emulator (its rows, or its count), and rejects with the error of an entry that rejects alone; an onQuery hook sees the batch once, as { endpoint: "multiquery", mode: "multiquery", query: the batch text }.',
         authority:
-            'JSDoc of createIgdbEmulator and IgdbEmulatorQueryContext (endpoint "multiquery", mode "multiquery"); tests/multiquery.test.ts "runs multiquery in the emulator and through ViteHub" (each entry answers as its query and count do); README "Testing with the emulator".',
+            'JSDoc of createIgdbEmulator and IgdbEmulatorQueryContext (endpoint "multiquery", mode "multiquery"); README "Testing with the emulator".',
         limits: "What a query alone answers on the emulator is the emulator oracle's law; this law relates the two.",
     },
     histories: {
@@ -1416,7 +1377,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
             if (checkpoint === 'alone') return [checkpoint, alone]
             if (checkpoint !== 'answer' || alone === undefined) return [checkpoint, value]
             const refused = alone.filter((each) => 'rejected' in (each.answer as object))
-            if (refused.length > 0) return [checkpoint, choice(refused.map((each) => each.answer))]
+            if (refused.length > 0) return [checkpoint, oneOfChoices(refused.map((each) => each.answer))]
             return [
                 checkpoint,
                 {

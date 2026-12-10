@@ -13,13 +13,11 @@ useIgdbQuery('games').cache({ maxAge: 60, staleIfError: 600, tags: ['games'] }) 
 The laws, for every sequence of cache calls over a KV store that may fail: a read answers from the in-memory tier while
 it holds a usable token, and otherwise reads the store at the prefixed key, keeps a valid payload in memory and returns
 a copy of it, and returns nothing for an invalid one; a usable token has a non-blank access token without line breaks
-and a finite expiry still in the future (src/vitehub/types.ts JSDoc of KvTokenCacheOptions, tests/vitehub.test.ts
-"serves L1 hits without touching KV and promotes L2 KV hits to L1", "ignores expired or malformed KV payloads"); a write
+and a finite expiry still in the future (src/vitehub/types.ts JSDoc of KvTokenCacheOptions); a write
 goes to memory, then to the store with a Duration string TTL `${max(minTtlSeconds (default 60), whole seconds left)}s`,
 and not at all when less than a second is left (README "clamps Cloudflare KV TTL"; src/vitehub/kv-cache.ts); a delete removes the key from both tiers; a failed store operation is
 reported to `onError` once with the store's error and the operation, and then ignored, or, with `failOpen: false`,
-rethrown (an `Error` as it is, anything else wrapped with it as the cause) (JSDoc of failOpen and onError; tests "fails
-open on KV errors by default and throws when failOpen is false"). Caches with the default memory tier over the same
+rethrown (an `Error` as it is, anything else wrapped with it as the cause) (JSDoc of failOpen and onError). Caches with the default memory tier over the same
 store and prefix share it, up to 64 such tiers, the oldest given up first (Decision by Liry24 (GitHub liry24), 2026-12-08:
 the bound of 64 is a law). Invalid options throw a TypeError (its
 message is outside the laws, maintainer decision B6). `.cache()` options are validated synchronously, equivalent options share one `vite-hub/cache` runner
@@ -32,14 +30,23 @@ and replays each step by the rules above. The runner laws drive `normalizeCacheO
 recording stand-in for `vite-hub/cache`.
 
 Limits. A `failOpen` or `onError` that is not a boolean or function is not validated: what happens is undecided. */
-import { createHash } from 'node:crypto'
-
-import { oracleProperty, useOracleClock } from '@tanstack/oracles'
+import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 import { vi } from 'vitest'
 
 import type { IgdbToken } from '../../src/transport.ts'
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
+import {
+    errorClass,
+    replaceAt,
+    SEEDS,
+    sha256Hex as sha256,
+    traceCheck,
+    weighted,
+    withOracleClock,
+    type Entry,
+    type Observe,
+} from './support.ts'
+import { noopKvHandle } from './vitehub-support.ts'
 
 type Kv = {
     get(key: string): Promise<readonly [unknown, unknown?]>
@@ -129,10 +136,10 @@ const cacheConfig = fc.record({
 })
 const key = fc.constantFrom<Key>('a', 'b')
 const cacheIndex = fc.constantFrom(0 as const, 1 as const)
-const faultChoice = fc.oneof(
-    { weight: 3, arbitrary: fc.constant<Fault>('none') },
-    { weight: 2, arbitrary: fc.constantFrom<Fault>('tuple Error', 'tuple string', 'throws Error', 'throws string') },
-    { weight: 1, arbitrary: fc.constant<Fault>('open fails') },
+const faultChoice = weighted(
+    [3, fc.constant<Fault>('none')],
+    [2, fc.constantFrom<Fault>('tuple Error', 'tuple string', 'throws Error', 'throws string')],
+    [1, fc.constant<Fault>('open fails')],
 )
 // Seconds left around the edges: none, less than one, under and over the 60-second floor.
 const EXPIRIES = [-1_000, 0, 999, 1_000, 30_500, 59_999, 61_000, 3_600_000]
@@ -440,104 +447,103 @@ function customTier() {
 
 // Whether a read answered with the token itself or with a promise of it.
 const answeredWhen = (answer: unknown): string => (answer instanceof Promise ? 'later' : 'at once')
-async function runKv(history: KvHistory, observe: (checkpoint: string, value: unknown) => void): Promise<void> {
-    const clock = useOracleClock()
-    try {
-        vi.setSystemTime(EPOCH)
-        const faults = { current: 'none' as Fault }
-        const store = kvDouble(faults, () => Date.now())
-        doubles.kv = store.defaultStore
-        const { createKvTokenCache } = await fresh<KvCacheModule>(() => import('../../src/vitehub/kv-cache.ts'))
-        const reports: unknown[] = []
-        const caches = history.caches.map((config) =>
-            createKvTokenCache({
-                ...(config.store === 'handle'
-                    ? { kv: store.handle as never }
-                    : config.store === 'named store'
-                      ? { kv: STORE_NAME }
-                      : config.store === 'other store'
-                        ? { kv: OTHER_STORE }
+async function runKv(history: KvHistory, observe: Observe): Promise<void> {
+    await withOracleClock({ epoch: EPOCH }, async () => {
+        try {
+            const faults = { current: 'none' as Fault }
+            const store = kvDouble(faults, () => Date.now())
+            doubles.kv = store.defaultStore
+            const { createKvTokenCache } = await fresh<KvCacheModule>(() => import('../../src/vitehub/kv-cache.ts'))
+            const reports: unknown[] = []
+            const caches = history.caches.map((config) =>
+                createKvTokenCache({
+                    ...(config.store === 'handle'
+                        ? { kv: store.handle as never }
+                        : config.store === 'named store'
+                          ? { kv: STORE_NAME }
+                          : config.store === 'other store'
+                            ? { kv: OTHER_STORE }
+                            : {}),
+                    ...(config.prefix === null ? {} : { prefix: config.prefix }),
+                    ...(config.memory === 'none'
+                        ? { memory: false }
+                        : config.memory === 'custom'
+                          ? { memory: customTier() }
+                          : {}),
+                    ...(config.minTtlSeconds === null ? {} : { minTtlSeconds: config.minTtlSeconds }),
+                    ...(config.failOpen === null ? {} : { failOpen: config.failOpen }),
+                    ...(config.onError
+                        ? {
+                              onError: (error: unknown, operation: string) =>
+                                  reports.push([describeError(error), operation]),
+                          }
                         : {}),
-                ...(config.prefix === null ? {} : { prefix: config.prefix }),
-                ...(config.memory === 'none'
-                    ? { memory: false }
-                    : config.memory === 'custom'
-                      ? { memory: customTier() }
-                      : {}),
-                ...(config.minTtlSeconds === null ? {} : { minTtlSeconds: config.minTtlSeconds }),
-                ...(config.failOpen === null ? {} : { failOpen: config.failOpen }),
-                ...(config.onError
-                    ? {
-                          onError: (error: unknown, operation: string) =>
-                              reports.push([describeError(error), operation]),
-                      }
-                    : {}),
-            }),
-        )
-        for (const [index, current] of history.steps.entries()) {
-            if (current.op === 'advance') {
-                vi.setSystemTime(Date.now() + current.ms)
-                continue
-            }
-            if (current.op === 'seed') {
-                store.seed(current.key, current.payload)
-                store.seed(`p:${current.key}`, current.payload)
-                continue
-            }
-            faults.current = current.fault
-            const cache = caches[current.cache]!
-            const opensBefore = store.opens.count
-            let outcome: unknown
-            let answered: unknown
+                }),
+            )
+            for (const [index, current] of history.steps.entries()) {
+                if (current.op === 'advance') {
+                    vi.setSystemTime(Date.now() + current.ms)
+                    continue
+                }
+                if (current.op === 'seed') {
+                    store.seed(current.key, current.payload)
+                    store.seed(`p:${current.key}`, current.payload)
+                    continue
+                }
+                faults.current = current.fault
+                const cache = caches[current.cache]!
+                const opensBefore = store.opens.count
+                let outcome: unknown
+                let answered: unknown
 
-            // A read that throws at once is recorded as such, and its error as its outcome.
-            const startRead = (): { readonly read: Promise<unknown>; readonly when: string } => {
-                try {
-                    const answer: unknown = cache.get(current.key)
-                    return { read: Promise.resolve(answer), when: answeredWhen(answer) }
-                } catch (error) {
-                    return { read: Promise.reject(error), when: 'threw at once' }
+                // A read that throws at once is recorded as such, and its error as its outcome.
+                const startRead = (): { readonly read: Promise<unknown>; readonly when: string } => {
+                    try {
+                        const answer: unknown = cache.get(current.key)
+                        return { read: Promise.resolve(answer), when: answeredWhen(answer) }
+                    } catch (error) {
+                        return { read: Promise.reject(error), when: 'threw at once' }
+                    }
                 }
+                if (current.op === 'get twice at once') {
+                    const reads = [startRead(), startRead()]
+                    answered = reads.map((each) => each.when)
+                    const both = await Promise.allSettled(reads.map((each) => each.read))
+                    outcome = both.map((each) =>
+                        each.status === 'fulfilled' ? { returned: each.value } : { threw: describeError(each.reason) },
+                    )
+                } else if (current.op === 'get') {
+                    const { read, when } = startRead()
+                    answered = when
+                    try {
+                        outcome = { returned: await read }
+                    } catch (error) {
+                        outcome = { threw: describeError(error) }
+                    }
+                } else {
+                    try {
+                        const value =
+                            current.op === 'set'
+                                ? await cache.set(current.key, {
+                                      accessToken: ACCESS_TOKENS[current.token],
+                                      expiresAt: Date.now() + current.expiresIn,
+                                  })
+                                : await cache.delete(current.key)
+                        outcome = { returned: value }
+                    } catch (error) {
+                        outcome = { threw: describeError(error) }
+                    }
+                }
+                observe(`step ${index}`, outcome)
+                if (answered !== undefined) observe(`answered ${index}`, answered)
+                observe(`store calls ${index}`, store.calls.splice(0))
+                observe(`reports ${index}`, reports.splice(0))
+                observe(`store opens ${index}`, store.opens.count - opensBefore)
             }
-            if (current.op === 'get twice at once') {
-                const reads = [startRead(), startRead()]
-                answered = reads.map((each) => each.when)
-                const both = await Promise.allSettled(reads.map((each) => each.read))
-                outcome = both.map((each) =>
-                    each.status === 'fulfilled' ? { returned: each.value } : { threw: describeError(each.reason) },
-                )
-            } else if (current.op === 'get') {
-                const { read, when } = startRead()
-                answered = when
-                try {
-                    outcome = { returned: await read }
-                } catch (error) {
-                    outcome = { threw: describeError(error) }
-                }
-            } else {
-                try {
-                    const value =
-                        current.op === 'set'
-                            ? await cache.set(current.key, {
-                                  accessToken: ACCESS_TOKENS[current.token],
-                                  expiresAt: Date.now() + current.expiresIn,
-                              })
-                            : await cache.delete(current.key)
-                    outcome = { returned: value }
-                } catch (error) {
-                    outcome = { threw: describeError(error) }
-                }
-            }
-            observe(`step ${index}`, outcome)
-            if (answered !== undefined) observe(`answered ${index}`, answered)
-            observe(`store calls ${index}`, store.calls.splice(0))
-            observe(`reports ${index}`, reports.splice(0))
-            observe(`store opens ${index}`, store.opens.count - opensBefore)
+        } finally {
+            doubles.kv = undefined
         }
-    } finally {
-        doubles.kv = undefined
-        clock.release()
-    }
+    })
 }
 
 const KV_STATES = [
@@ -742,7 +748,7 @@ oracleProperty<KvHistory, readonly Entry[]>({
         statement:
             "For every two caches over one KV store and every sequence of get/set/delete calls (two reads may run at once), clock advances and payloads other servers wrote, over a KV handle, a store name or the default store, each store holding its own payloads: get(key) returns a copy of the token in the memory tier while it is usable, and otherwise reads the store at prefix + key and returns a copy of a usable payload (kept in memory) or undefined; set(key, token) keeps the token in memory, then writes { accessToken, expiresAt } to the store with ttl `${max(minTtlSeconds (default 60), whole seconds left)}s`, skipping the store when less than a second is left; delete(key) removes it from both tiers; a usable token has a non-blank access token without line breaks and a finite expiry after now; a failed store operation (an error tuple or a throw) is passed to onError once as (error, operation), then ignored, or with failOpen: false rethrown (an Error as it is, anything else as new Error('KV <operation> failed.', { cause })); caches with the default memory tier over the same store and prefix share it, and caches over different stores do not; a cache over a store name opens that store on its first store operation, once even when its first operations run at once; a store that fails to open fails that operation as a failed store operation does, and the next operation opens it again; get answers from a memory tier that answers at once with the token itself, not a promise.",
         authority:
-            'JSDoc of KvTokenCacheOptions in src/vitehub/types.ts (memory, minTtlSeconds, failOpen, onError); README "createKvTokenCache"; tests/vitehub.test.ts "serves L1 hits without touching KV and promotes L2 KV hits to L1", "clamps Cloudflare KV TTL to at least 60s and skips writing already-expired tokens", "ignores expired or malformed KV payloads on get()", "fails open on KV errors by default and throws when failOpen is false".',
+            'JSDoc of KvTokenCacheOptions in src/vitehub/types.ts (memory, minTtlSeconds, failOpen, onError); README "createKvTokenCache"; L1 promotion, TTL clamping, malformed payload filtering, and failOpen error handling.',
         limits: 'That onError runs once per failed operation is read from its JSDoc ("invoked when a KV operation returns an error tuple or throws"); a failOpen or onError of the wrong type is not generated. Opening a named store once, opening it again after a failed opening, and answering at once from a memory tier that does are the current design.',
     },
     // A memory hit answers without reaching for a store or a promise, and a store is opened once.
@@ -757,7 +763,7 @@ oracleProperty<KvHistory, readonly Entry[]>({
     reached: kvReached,
     model: kvModel,
     driver: runKv,
-    check: (_history, observations, expected) => compareTrace('vitehub/kv-token-cache', observations, expected),
+    check: traceCheck('vitehub/kv-token-cache'),
     calibrations: [
         {
             name: 'store read on a memory hit',
@@ -870,7 +876,7 @@ oracleProperty<KvOptionsHistory, readonly Entry[]>({
         statement:
             'For every combination of options, createKvTokenCache() throws a TypeError exactly when one of its rules is broken: prefix is a string without line breaks; minTtlSeconds is a positive finite number; kv is a non-blank store name or an object with get, set and delete functions; memory is a boolean or an IgdbTokenCache (get, set and delete functions).',
         authority:
-            'JSDoc of KvTokenCacheOptions in src/vitehub/types.ts; tests/vitehub.test.ts createKvTokenCache() "rejects invalid options".',
+            'JSDoc of KvTokenCacheOptions in src/vitehub/types.ts; TypeError option checks of createKvTokenCache().',
         limits: 'The message of the TypeError, and which rule it names when several are broken, are outside the law (maintainer decision B6).',
     },
     histories: {
@@ -923,7 +929,7 @@ oracleProperty<KvOptionsHistory, readonly Entry[]>({
             doubles.kv = undefined
         }
     },
-    check: (_history, observations, expected) => compareTrace('vitehub/kv-cache-options', observations, expected),
+    check: traceCheck('vitehub/kv-cache-options'),
     calibrations: [
         {
             name: 'valid options rejected',
@@ -1003,22 +1009,16 @@ oracleProperty<SharingHistory, readonly Entry[]>({
     model: sharingModel,
     driver: async (history, observe) => {
         const { createKvTokenCache } = await fresh<KvCacheModule>(() => import('../../src/vitehub/kv-cache.ts'))
-        // A store that holds nothing: a token can only come from a memory tier.
-        const handle = {
-            get: async () => [undefined, null] as const,
-            set: async () => [undefined] as const,
-            delete: async () => [undefined] as const,
-        }
         for (const prefix of history.prefixes) {
-            await createKvTokenCache({ kv: handle, prefix: `${prefix}:` }).set('k', {
+            await createKvTokenCache({ kv: noopKvHandle, prefix: `${prefix}:` }).set('k', {
                 accessToken: 'shared',
                 expiresAt: Date.now() + 3_600_000,
             })
         }
-        const token = await createKvTokenCache({ kv: handle, prefix: `${history.probe}:` }).get('k')
+        const token = await createKvTokenCache({ kv: noopKvHandle, prefix: `${history.probe}:` }).get('k')
         observe('probe sees a token', token !== undefined)
     },
-    check: (_history, observations, expected) => compareTrace('vitehub/shared-memory-tiers', observations, expected),
+    check: traceCheck('vitehub/shared-memory-tiers'),
     calibrations: [
         {
             name: 'unbounded tiers',
@@ -1067,7 +1067,7 @@ const TAGS: Record<TagsChoice, unknown> = {
     'not a list': 'games',
 }
 const cacheOptionsChoice: fc.Arbitrary<CacheOptionsChoice> = fc.record({
-    record: fc.oneof({ weight: 9, arbitrary: fc.constant(true) }, { weight: 1, arbitrary: fc.constant(false) }),
+    record: weighted([9, fc.constant(true)], [1, fc.constant(false)]),
     maxAge: fc.constantFrom(60, 60, 0.5, 0, -1, Number.POSITIVE_INFINITY, '60'),
     staleMaxAge: fc.constantFrom(ABSENT, ABSENT, 0, 30, -1, -2, Number.NaN),
     swr: fc.constantFrom(ABSENT, ABSENT, true, false, 'yes'),
@@ -1158,18 +1158,14 @@ const runnerHistory: fc.Arbitrary<RunnerHistory> = fc
             }),
             { maxLength: 6 },
         ),
-        module: fc.oneof(
-            { weight: 8, arbitrary: fc.constant('loads' as const) },
-            {
-                weight: 2,
-                arbitrary: fc.constantFrom('fails to load' as const, 'fails once' as const, 'no export' as const),
-            },
+        module: weighted(
+            [8, fc.constant('loads' as const)],
+            [2, fc.constantFrom('fails to load' as const, 'fails once' as const, 'no export' as const)],
         ),
         together: fc.boolean(),
     })
     // A load tried again is promised to runs that start after the failure: those of a failing load start one by one.
     .filter((history) => history.module !== 'fails once' || !history.together)
-const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
 
 function runnerModel(history: RunnerHistory): readonly Entry[] {
     const entries: Entry[] = []
@@ -1455,7 +1451,7 @@ oracleProperty<RunnerHistory, readonly Entry[]>({
         statement:
             "For every list of .cache() options and every sequence of cached runs: options throw a TypeError when they break a rule (an options object; maxAge a positive finite number; staleIfError a non-negative finite number; staleMaxAge one, or -1; swr a boolean; name a non-blank string; tags an array of non-empty strings or a function); a run, whether runs start one after another or all at once, defines one vite-hub/cache runner per set of equivalent options (agreeing on every option given, an empty tag list being no tags and a tag function by identity), and runs that start together before it exists share the one they define, keeps at most 64 runners and gives up the oldest, and defines it with { name (default 'igdb'), maxAge, getKey: the key itself } plus staleMaxAge, swr, staleIfError and tags only when given, a tag function called with the run's { endpoint, mode, query }; each run calls the runner with the key '<its key prefix, by default its endpoint>:<SHA-256 hex of the query>' and that context, and returns its rows; when vite-hub/cache cannot load the run rejects with an Error whose cause is the import error, and the next run loads it again; when it lacks defineCachedFunction the run rejects with a TypeError.",
         authority:
-            'JSDoc of ViteHubIgdbQuery.cache() and IgdbCacheOptions in src/vitehub/types.ts; README "query.cache()"; tests/vitehub.test.ts "caches live results under the endpoint and a SHA-256 of the query body", "passes tags through and calls a tag function with the endpoint and query body", "treats empty tags arrays as untagged and shares the runner", "validates cache options synchronously"; IgdbCacheTagContext in src/vitehub/types.ts (endpoint, mode, query).',
+            'JSDoc of ViteHubIgdbQuery.cache() and IgdbCacheOptions in src/vitehub/types.ts; README "query.cache()"; IgdbCacheTagContext in src/vitehub/types.ts (endpoint, mode, query).',
         limits: 'Error messages, and which rule a message names when several are broken, are outside the law (maintainer decision B6). Decision by Liry24 (GitHub liry24), 2026-12-08 (maintainer decision E3): the bound of 64 runners is a law. Loading again after a failed load is the current design; only runs that start after the failure are promised it.',
     },
     // A runner that exists is found without loading the module again.
@@ -1518,7 +1514,7 @@ oracleProperty<RunnerHistory, readonly Entry[]>({
     },
     model: runnerModel,
     driver: runRunners,
-    check: (_history, observations, expected) => compareTrace('vitehub/cache-runners', observations, expected),
+    check: traceCheck('vitehub/cache-runners'),
     calibrations: [
         {
             name: 'equivalent options define two runners',
@@ -1578,7 +1574,7 @@ oracleProperty<number, readonly Entry[]>({
         await runCached(sets[0]!, 'games', 'query', 'fields id;', async () => [])
         observe('first options defined again', definitions > before)
     },
-    check: (_count, observations, expected) => compareTrace('vitehub/cache-runner-bound', observations, expected),
+    check: traceCheck('vitehub/cache-runner-bound'),
     calibrations: [
         {
             name: 'unbounded runners',

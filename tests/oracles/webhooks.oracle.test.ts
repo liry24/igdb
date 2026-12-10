@@ -18,7 +18,7 @@ after every header check passes, a content-length header over the cap rejects be
 at the first chunk over the cap. The management client sends each call through the client with its credentials, checks
 its arguments first and sends nothing when they are wrong, and answers with the webhook (or list) when every field it
 reads is an own property of the right type (IGDB API docs "Webhooks"; JSDoc and README "Webhooks";
-tests/webhooks.test.ts; maintainer decisions B6 and C6).
+maintainer decisions B6 and C6).
 
 How the oracle knows. Header values, bodies, URLs, secrets and replies are named in the histories with what the rule
 makes of them, written out by hand (normalised URLs, form encodings, UTF-8 sizes), so the model reads tables and never
@@ -30,48 +30,44 @@ The comparison takes constant time, which is not measured. A request with neithe
 its content-length header only, since json() gives no size: a design question for the maintainer. A webhook URL whose
 fragment is empty (a bare "#") passes the fragment check and is sent with its "#": a design question, outside the law.
 */
-import { oracleProperty, type Observation } from '@tanstack/oracles'
+import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 
-import { createIgdbEmulator } from '../../src/emulator.ts'
-import { createIgdbClient, IgdbError, type IgdbClient } from '../../src/index.ts'
+import { type IgdbClient } from '../../src/index.ts'
 import { createIgdbWebhooks, verifyWebhookRequest, verifyWebhookSecret } from '../../src/webhooks.ts'
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
-
-// When several answers are owed, any one of them is the law's answer (B6): settle a choice on the observed one.
-function settleChoices(observations: ReadonlyArray<Observation>, expected: readonly Entry[]): readonly Entry[] {
-    return expected.map(([checkpoint, value]): Entry => {
-        const observed = observations.find((entry) => entry.checkpoint === checkpoint)?.value
-        const choices =
-            typeof value === 'object' && value !== null && 'oneOf' in value ? (value.oneOf as unknown[]) : undefined
-        return choices !== undefined && choices.some((choice) => JSON.stringify(choice) === JSON.stringify(observed))
-            ? [checkpoint, observed]
-            : [checkpoint, value]
-    })
-}
-const choice = (answers: readonly unknown[]): unknown => {
-    const unique = [...new Map(answers.map((answer) => [JSON.stringify(answer), answer])).values()]
-    return unique.length === 1 ? unique[0] : { oneOf: unique }
-}
-// The own data of a value, deep, so that a prototype never decides an equality.
-function ownCopy(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(ownCopy)
-    if (typeof value !== 'object' || value === null) return value
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, ownCopy(entry)]))
-}
+import {
+    createTestClient,
+    describeIgdbError,
+    Handed,
+    igdbFailure,
+    TEST_AUTH,
+    TEST_BASE,
+    type ClientKind,
+} from './client-support.ts'
+import {
+    constructions,
+    errorClass,
+    oneOfChoices,
+    ownCopy,
+    replaceAt,
+    SEEDS,
+    settledTraceCheck,
+    traceCheck,
+    urlOf,
+    weighted,
+    type Entry,
+    type Observe,
+} from './support.ts'
 
 // ---------------------------------------------------------------------------------------------------------------
 // Secrets.
 
 type SecretValue = string | null | undefined | number
 type SecretHistory = { readonly received: SecretValue; readonly expected: SecretValue }
-const secretValue: fc.Arbitrary<SecretValue> = fc.oneof(
-    {
-        weight: 4,
-        arbitrary: fc.constantFrom<SecretValue>('my-secret', 'my-secrex', 'my-secre', 'my-secret-2', 'MY-SECRET'),
-    },
-    { weight: 2, arbitrary: fc.string({ maxLength: 4 }) },
-    { weight: 1, arbitrary: fc.constantFrom<SecretValue>('', ' ', '   ', 'ゼルダ', null, undefined, 5) },
+const secretValue: fc.Arbitrary<SecretValue> = weighted(
+    [4, fc.constantFrom<SecretValue>('my-secret', 'my-secrex', 'my-secre', 'my-secret-2', 'MY-SECRET')],
+    [2, fc.string({ maxLength: 4 })],
+    [1, fc.constantFrom<SecretValue>('', ' ', '   ', 'ゼルダ', null, undefined, 5)],
 )
 const secretHistory: fc.Arbitrary<SecretHistory> = fc.oneof(
     fc.record({ received: secretValue, expected: secretValue }),
@@ -85,7 +81,7 @@ oracleProperty<SecretHistory, readonly Entry[]>({
         statement:
             'For every received and expected value (strings, blank strings, null, undefined, numbers), verifyWebhookSecret(received, expected) is true exactly when both are strings, the expected one has a character that is not white space, and they are equal.',
         authority:
-            'JSDoc of verifyWebhookSecret ("true if both secrets match identically"; expected is a "non-empty secret string"); README "Webhooks"; tests/webhooks.test.ts "verifies incoming webhook requests with constant-time secret comparison" and "enforces POST method, …" (verifyWebhookSecret("   ", "   ") is false).',
+            'JSDoc of verifyWebhookSecret ("true if both secrets match identically"; expected is a "non-empty secret string"); README "Webhooks" (including blank expected secret rejection).',
         limits: 'That the comparison takes the same time for every received value of a length is not measured.',
     },
     histories: {
@@ -93,23 +89,18 @@ oracleProperty<SecretHistory, readonly Entry[]>({
         runs: 400,
         fixedSeeds: SEEDS,
         states: ['equal', 'different', 'blank expected', 'no string'],
-        constructed: [
-            { name: 'equal', enters: ['equal'], build: () => ({ received: 'my-secret', expected: 'my-secret' }) },
-            {
-                name: 'last character',
-                enters: ['different'],
-                build: () => ({ received: 'my-secrex', expected: 'my-secret' }),
-            },
-            { name: 'a prefix', enters: ['different'], build: () => ({ received: 'my-secre', expected: 'my-secret' }) },
-            {
-                name: 'longer',
-                enters: ['different'],
-                build: () => ({ received: 'my-secret-2', expected: 'my-secret' }),
-            },
-            { name: 'empty received', enters: ['different'], build: () => ({ received: '', expected: 'my-secret' }) },
-            { name: 'blank both', enters: ['blank expected'], build: () => ({ received: '   ', expected: '   ' }) },
-            { name: 'null received', enters: ['no string'], build: () => ({ received: null, expected: 'my-secret' }) },
-        ],
+        constructed: constructions<SecretHistory>([
+            ['equal', { received: 'my-secret', expected: 'my-secret' }],
+            ['last character', { received: 'my-secrex', expected: 'my-secret' }, ['different']],
+            ['a prefix', { received: 'my-secre', expected: 'my-secret' }, ['different']],
+            ['longer', { received: 'my-secret-2', expected: 'my-secret' }, ['different']],
+            ['empty received', { received: '', expected: 'my-secret' }, ['different']],
+            ['blank both', { received: '   ', expected: '   ' }, ['blank expected']],
+            ['null received', { received: null, expected: 'my-secret' }, ['no string']],
+        ]).map((entry) => ({
+            ...entry,
+            enters: entry.name === 'equal' ? ['equal'] : entry.enters.slice(1),
+        })),
     },
     reached: ({ received, expected }) => {
         if (typeof received !== 'string' || typeof expected !== 'string') return ['no string']
@@ -132,7 +123,7 @@ oracleProperty<SecretHistory, readonly Entry[]>({
             observe('match', { threw: errorClass(error) })
         }
     },
-    check: (_history, observations, expected) => compareTrace('webhooks/secret', observations, expected),
+    check: traceCheck('webhooks/secret'),
     calibrations: [
         {
             name: 'a prefix accepted',
@@ -259,28 +250,16 @@ const capOf = (cap: CapChoice): number | undefined =>
           ? cap
           : undefined
 type LengthChoice = 'absent' | 'true' | 'padded' | 'huge' | 'low' | 'exponent' | 'not a number' | 'Infinity'
-const lengthHeader = (length: LengthChoice, bytes: number): string | undefined =>
-    ({
-        absent: undefined,
-        true: String(bytes),
-        padded: ` ${bytes} `,
-        huge: '10485760',
-        low: '1',
-        exponent: '1e9',
-        'not a number': 'abc',
-        Infinity: 'Infinity',
-    })[length]
-const lengthNumber = (length: LengthChoice, bytes: number): number | undefined =>
-    ({
-        absent: undefined,
-        true: bytes,
-        padded: bytes,
-        huge: 10_485_760,
-        low: 1,
-        exponent: 1e9,
-        'not a number': undefined,
-        Infinity: undefined,
-    })[length]
+const LENGTHS: Readonly<Record<LengthChoice, (bytes: number) => readonly [header?: string, parsed?: number]>> = {
+    absent: () => [],
+    true: (bytes) => [String(bytes), bytes],
+    padded: (bytes) => [` ${bytes} `, bytes],
+    huge: () => ['10485760', 10_485_760],
+    low: () => ['1', 1],
+    exponent: () => ['1e9', 1e9],
+    'not a number': () => ['abc'],
+    Infinity: () => ['Infinity'],
+}
 
 type Delivery = 'Request' | 'stream' | 'text' | 'object body' | 'json'
 type Method = 'absent' | 'POST' | 'post' | 'GET' | 'PUT'
@@ -316,69 +295,63 @@ type DeliveryRequest =
       }
 type VerifyHistory = { readonly options: VerifyOptions; readonly request: DeliveryRequest }
 
-const weighted = <T>(common: readonly T[], rare: readonly T[], ratio = 6): fc.Arbitrary<T> =>
-    fc.oneof(
-        { weight: ratio, arbitrary: fc.constantFrom(...common) },
-        { weight: 1, arbitrary: fc.constantFrom(...rare) },
-    )
+const weightedFrom = <T>(common: readonly T[], rare: readonly T[], ratio = 6): fc.Arbitrary<T> =>
+    weighted([ratio, fc.constantFrom(...common)], [1, fc.constantFrom(...rare)])
 const verifyHistory: fc.Arbitrary<VerifyHistory> = fc.record({
-    options: fc.oneof(
-        {
-            weight: 20,
-            arbitrary: fc.record({
-                secret: weighted<OptionSecret>(['my-secret'], ['empty', 'blank', 'number'], 12),
-                checkUserAgent: weighted<Checked['checkUserAgent']>(['absent'], ['undefined', 'true', 'false'], 3),
-                maxBodyBytes: weighted<CapChoice>(
+    options: weighted(
+        [
+            20,
+            fc.record({
+                secret: weightedFrom<OptionSecret>(['my-secret'], ['empty', 'blank', 'number'], 12),
+                checkUserAgent: weightedFrom<Checked['checkUserAgent']>(['absent'], ['undefined', 'true', 'false'], 3),
+                maxBodyBytes: weightedFrom<CapChoice>(
                     ['absent', 'undefined', 1, 8, 24, 64],
                     [0, -1, 1.5, '64', 'NaN', 'Infinity', 'beyond safe'],
                     8,
                 ),
-                allowedEndpoints: weighted<Allowed>(
+                allowedEndpoints: weightedFrom<Allowed>(
                     ['absent'],
                     ['undefined', 'games', 'games and platforms', 'none', 'Games'],
                     3,
                 ),
             }),
-        },
-        {
-            weight: 1,
-            arbitrary: fc.record({ odd: fc.constantFrom('null' as const, 'undefined' as const, 'text' as const) }),
-        },
+        ],
+        [1, fc.record({ odd: fc.constantFrom('null' as const, 'undefined' as const, 'text' as const) })],
     ),
-    request: fc.oneof(
-        {
-            weight: 20,
-            arbitrary: fc.record({
+    request: weighted(
+        [
+            20,
+            fc.record({
                 delivery: fc.constantFrom<Delivery>('Request', 'stream', 'text', 'object body', 'json'),
-                method: weighted<Method>(['POST', 'absent'], ['post', 'GET', 'PUT'], 10),
-                secret: weighted<SecretHeader>(
+                method: weightedFrom<Method>(['POST', 'absent'], ['post', 'GET', 'PUT'], 10),
+                secret: weightedFrom<SecretHeader>(
                     ['match'],
                     ['near', 'prefix', 'longer', 'upper', 'empty', 'missing'],
                     16,
                 ),
-                userAgent: weighted<UserAgent>(['bot'], ['lower', 'other', 'missing'], 16),
-                endpoint: weighted(
+                userAgent: weightedFrom<UserAgent>(['bot'], ['lower', 'other', 'missing'], 16),
+                endpoint: weightedFrom(
                     ['games', 'padded Games', 'GAME_ENGINES', 'platforms', 'x1_y', 'a'],
                     ['digit first', 'hyphen', 'slash', 'empty', 'missing'],
                     12,
                 ),
-                operation: weighted(
+                operation: weightedFrom(
                     ['create', 'update', 'delete', 'padded DELETE', 'Update'],
                     ['remove', 'empty', 'missing'],
                     12,
                 ),
                 body: fc.constantFrom(...Object.keys(BODIES)),
-                contentLength: weighted<LengthChoice>(
+                contentLength: weightedFrom<LengthChoice>(
                     ['absent', 'true'],
                     ['padded', 'huge', 'low', 'exponent', 'not a number', 'Infinity'],
                     3,
                 ),
                 chunks: fc.constantFrom<1 | 2 | 3>(1, 2, 3),
             }),
-        },
-        {
-            weight: 1,
-            arbitrary: fc.record({
+        ],
+        [
+            1,
+            fc.record({
                 odd: fc.constantFrom(
                     'null' as const,
                     'no headers' as const,
@@ -386,7 +359,7 @@ const verifyHistory: fc.Arbitrary<VerifyHistory> = fc.record({
                     'headers without get' as const,
                 ),
             }),
-        },
+        ],
     ),
 })
 
@@ -437,10 +410,10 @@ function verifyModel(history: VerifyHistory): readonly Entry[] {
         reasons.push('INVALID_USER_AGENT')
     if (endpoint === undefined || (allowed !== undefined && !allowed.includes(endpoint)) || operation === undefined)
         reasons.push('INVALID_HEADERS')
-    if (reasons.length > 0) return [['result', choice(reasons.map((reason) => INVALID(reason)))], reading(UNREAD)]
+    if (reasons.length > 0) return [['result', oneOfChoices(reasons.map((reason) => INVALID(reason)))], reading(UNREAD)]
 
     const body = BODIES[request.body]!
-    const declared = lengthNumber(request.contentLength, body.bytes)
+    const declared = LENGTHS[request.contentLength](body.bytes)[1]
     if (declared !== undefined && declared > cap)
         return [
             ['result', INVALID('INVALID_BODY')],
@@ -486,14 +459,7 @@ function verifyModel(history: VerifyHistory): readonly Entry[] {
 // ---------------------------------------------------------------------------------------------------------------
 // Deliveries: the driver.
 
-type Recorder = {
-    text: number
-    json: number
-    reader: number
-    reads: number
-    releaseLocks: number
-    cancelled: string | false
-}
+type Recorder = { -readonly [K in keyof Reading]: Reading[K] }
 function streamOf(bytes: Uint8Array, chunks: number, recorder: Recorder, rejectCancel: boolean): object {
     const sizes = chunkSizes(bytes.byteLength, chunks)
     let offset = 0
@@ -532,7 +498,7 @@ function headersOf(request: Extract<DeliveryRequest, { delivery: Delivery }>, by
         ['user-agent', USER_AGENTS[request.userAgent]],
         ['x-endpoint', ENDPOINT_HEADERS[request.endpoint]![0]],
         ['x-operation', OPERATION_HEADERS[request.operation]![0]],
-        ['content-length', lengthHeader(request.contentLength, bytes)],
+        ['content-length', LENGTHS[request.contentLength](bytes)[0]],
     ]
     return Object.fromEntries(entries.filter((entry): entry is [string, string] => entry[1] !== undefined))
 }
@@ -642,7 +608,7 @@ oracleProperty<VerifyHistory, readonly Entry[]>({
         statement:
             'For every request (a Web Standard Request, or an object with a body stream, with text(), or with json() only) and options: verifyWebhookRequest(request, options) rejects with a TypeError when options is no object or maxBodyBytes is neither undefined nor a positive safe integer; it resolves { ok: false, reason: "INVALID_HEADERS" } for a request with no headers.get(), a method other than POST (in any case), an X-Endpoint that trimmed and lower-cased is no endpoint name (a lower-case letter, then lower-case letters, digits and "_") or not in allowedEndpoints, or an X-Operation that trimmed and lower-cased is not create, update or delete; "INVALID_SECRET" when X-Secret does not match options.secret by verifyWebhookSecret; "INVALID_USER_AGENT" when User-Agent is not IGDB-Webhook-Bot and checkUserAgent is not false; any of them when several apply; and it reads the body only when none apply. Then it resolves "INVALID_BODY" without reading when a content-length header, trimmed, is a finite number over the cap (maxBodyBytes, 1048576 by default), and when the body read from the stream or text() is over the cap in UTF-8 bytes (a stream is cancelled at the first chunk that takes it over), or the body is no JSON object, or for delete has no own id that is a positive safe integer or decimal digits without a leading zero naming one; otherwise it resolves { ok: true, event: { endpoint, operation, payload } } with the trimmed lower-cased names and the parsed object, or { id } for delete.',
         authority:
-            'IGDB API docs "Webhooks" (X-Secret, IGDB-Webhook-Bot, X-Endpoint, X-Operation, the { id } body of a delete); JSDoc of verifyWebhookRequest ("Validates HTTP method (POST), X-Secret (constant-time), User-Agent: IGDB-Webhook-Bot, X-Endpoint, X-Operation, and parses the bounded JSON body") and of VerifyWebhookOptions (checkUserAgent "Default: true", maxBodyBytes "before rejecting with INVALID_BODY. Default: 1_048_576", allowedEndpoints "lowercase"); README "Webhooks"; tests/webhooks.test.ts "verifies incoming webhook requests …" and "enforces POST method, body byte cap, string delete IDs, and header normalization …"; maintainer decision C6 (inherited properties are not read).',
+            'IGDB API docs "Webhooks" (X-Secret, IGDB-Webhook-Bot, X-Endpoint, X-Operation, the { id } body of a delete); JSDoc of verifyWebhookRequest ("Validates HTTP method (POST), X-Secret (constant-time), User-Agent: IGDB-Webhook-Bot, X-Endpoint, X-Operation, and parses the bounded JSON body") and of VerifyWebhookOptions (checkUserAgent "Default: true", maxBodyBytes "before rejecting with INVALID_BODY. Default: 1_048_576", allowedEndpoints "lowercase"); README "Webhooks"; maintainer decision C6 (inherited properties are not read).',
         limits: "Which reason is answered when several apply, and the messages, are outside the law (B6). A request with neither a body stream nor text() is measured by its content-length header only, as json() gives no size: a design question. How a Web Standard Request reads its own body is the platform's, so only its result is observed.",
     },
     histories: {
@@ -798,7 +764,7 @@ oracleProperty<VerifyHistory, readonly Entry[]>({
         if (resolved?.reason === 'INVALID_BODY') {
             const body = BODIES[request.body]!
             const cap = capOf(options.maxBodyBytes)!
-            const declared = lengthNumber(request.contentLength, body.bytes)
+            const declared = LENGTHS[request.contentLength](body.bytes)[1]
             if (declared !== undefined && declared > cap) states.add('content-length over the cap')
             else if (body.bytes > cap && request.delivery !== 'json') {
                 states.add('body over the cap')
@@ -826,8 +792,7 @@ oracleProperty<VerifyHistory, readonly Entry[]>({
             'odd' in history.request || history.request.delivery === 'Request' ? 'not observed' : { ...recorder },
         )
     },
-    check: (_history, observations, expected) =>
-        compareTrace('webhooks/verify', observations, settleChoices(observations, expected)),
+    check: settledTraceCheck('webhooks/verify'),
     calibrations: [
         {
             name: 'a GET verified',
@@ -880,17 +845,7 @@ oracleProperty<VerifyHistory, readonly Entry[]>({
 // ---------------------------------------------------------------------------------------------------------------
 // The management client: the tables.
 
-type ClientKind =
-    | 'api'
-    | 'proxy'
-    | 'emulator'
-    | 'null'
-    | 'plain object'
-    | 'forged internals'
-    | 'forged primitive internals'
-const BASE = { api: 'https://api.igdb.com/v4/', proxy: 'https://proxy.example/igdb/v4/' } as const
-const AUTH = { authorization: 'Bearer token', clientId: 'id' }
-const failure = (code: string, status?: number) => ({ class: 'IgdbError', code, phase: 'request', status })
+const BASE = { api: TEST_BASE, proxy: 'https://proxy.example/igdb/v4/' } as const
 
 // Webhook URLs: the value given and, when the rule accepts it, its form-encoded normalised URL.
 const URLS: Readonly<Record<string, readonly [given: unknown, encoded: string | undefined]>> = {
@@ -995,9 +950,9 @@ const pick = (table: Readonly<Record<string, readonly [unknown, unknown]>>, rati
     const labels = Object.keys(table)
     const valid = labels.filter((label) => table[label]![1] !== undefined && table[label]![1] !== false)
     const invalid = labels.filter((label) => !valid.includes(label))
-    return weighted(valid, invalid, ratio)
+    return weightedFrom(valid, invalid, ratio)
 }
-const webhookLabel = weighted(
+const webhookLabel = weightedFrom(
     ['hook', 'minimal'],
     Object.keys(WEBHOOKS).filter((label) => !WEBHOOKS[label]!.valid),
     10,
@@ -1005,42 +960,36 @@ const webhookLabel = weighted(
 const manageCall: fc.Arbitrary<ManageCall> = fc.record({
     op: fc.constantFrom<Operation>('register', 'list', 'get', 'delete', 'test'),
     endpoint: pick(ENDPOINTS),
-    params: fc.oneof(
-        {
-            weight: 20,
-            arbitrary: fc.record({ url: pick(URLS, 16), method: pick(METHODS, 16), secret: pick(SECRETS, 16) }),
-        },
-        { weight: 1, arbitrary: fc.record({ odd: fc.constantFrom('null' as const, 'text' as const) }) },
+    params: weighted(
+        [20, fc.record({ url: pick(URLS, 16), method: pick(METHODS, 16), secret: pick(SECRETS, 16) })],
+        [1, fc.record({ odd: fc.constantFrom('null' as const, 'text' as const) })],
     ),
     id: pick(IDS),
     entity: pick(IDS, 12),
-    signal: weighted(['none' as const], ['aborted' as const], 12),
-    status: weighted<200 | 403 | 404>([200], [403, 404], 10),
+    signal: weightedFrom(['none' as const], ['aborted' as const], 12),
+    status: weightedFrom<200 | 403 | 404>([200], [403, 404], 10),
     delivery: fc.constantFrom('wire' as const, 'handed' as const),
-    reply: fc.oneof(
-        { weight: 8, arbitrary: fc.record({ webhook: webhookLabel }) },
-        { weight: 8, arbitrary: fc.record({ webhooks: fc.array(webhookLabel, { maxLength: 3 }) }) },
-        {
-            weight: 2,
-            arbitrary: fc.record({ text: fc.constantFrom('OK' as const, 'blank' as const, 'not JSON' as const) }),
-        },
-        { weight: 1, arbitrary: fc.record({ odd: fc.constantFrom('null' as const, 'number' as const) }) },
+    reply: weighted(
+        [8, fc.record({ webhook: webhookLabel })],
+        [8, fc.record({ webhooks: fc.array(webhookLabel, { maxLength: 3 }) })],
+        [2, fc.record({ text: fc.constantFrom('OK' as const, 'blank' as const, 'not JSON' as const) })],
+        [1, fc.record({ odd: fc.constantFrom('null' as const, 'number' as const) })],
     ),
 })
 const manageHistory: fc.Arbitrary<ManageHistory> = fc.record({
-    client: fc.oneof(
-        { weight: 12, arbitrary: fc.constant<ClientKind>('api') },
-        { weight: 3, arbitrary: fc.constant<ClientKind>('proxy') },
-        {
-            weight: 1,
-            arbitrary: fc.constantFrom<ClientKind>(
+    client: weighted(
+        [12, fc.constant<ClientKind>('api')],
+        [3, fc.constant<ClientKind>('proxy')],
+        [
+            1,
+            fc.constantFrom<ClientKind>(
                 'emulator',
                 'null',
                 'plain object',
                 'forged internals',
-                'forged primitive internals',
+                'forged null internals',
             ),
-        },
+        ],
     ),
     calls: fc.array(manageCall, { minLength: 1, maxLength: 3 }),
 })
@@ -1060,10 +1009,10 @@ function single(reply: Reply): unknown {
     if ('webhook' in reply)
         return WEBHOOKS[reply.webhook]!.valid
             ? { resolved: ownFields(reply.webhook) }
-            : { rejected: failure('INVALID_RESPONSE') }
+            : { rejected: igdbFailure('INVALID_RESPONSE') }
     if ('webhooks' in reply && reply.webhooks.length === 1 && WEBHOOKS[reply.webhooks[0]!]!.valid)
         return { resolved: ownFields(reply.webhooks[0]!) }
-    return { rejected: failure('INVALID_RESPONSE') }
+    return { rejected: igdbFailure('INVALID_RESPONSE') }
 }
 function answerOf(call: ManageCall): unknown {
     const reply = call.reply
@@ -1076,7 +1025,7 @@ function answerOf(call: ManageCall): unknown {
     if (call.op === 'list')
         return 'webhooks' in reply && reply.webhooks.every((label) => WEBHOOKS[label]!.valid)
             ? { resolved: reply.webhooks.map(ownFields) }
-            : { rejected: failure('INVALID_RESPONSE') }
+            : { rejected: igdbFailure('INVALID_RESPONSE') }
     return single(reply)
 }
 type Sent = {
@@ -1132,18 +1081,18 @@ function manageModel(history: ManageHistory): readonly Entry[] {
             const faults: unknown[] = []
             if (sent === undefined) faults.push({ class: 'TypeError' })
             if (history.client === 'emulator') faults.push({ class: 'TypeError' })
-            if (call.signal === 'aborted') faults.push(failure('ABORTED'))
+            if (call.signal === 'aborted') faults.push(igdbFailure('ABORTED'))
             if (faults.length > 0 || sent === undefined)
                 return [
                     [`requests ${index}`, []],
-                    [`answer ${index}`, choice(faults.map((rejected) => ({ rejected })))],
+                    [`answer ${index}`, oneOfChoices(faults.map((rejected) => ({ rejected })))],
                 ]
             const { path, ...rest } = sent
             return [
-                [`requests ${index}`, [{ ...rest, url: `${base}${path}`, ...AUTH }]],
+                [`requests ${index}`, [{ ...rest, url: `${base}${path}`, ...TEST_AUTH }]],
                 [
                     `answer ${index}`,
-                    call.status === 200 ? answerOf(call) : { rejected: failure('HTTP_ERROR', call.status) },
+                    call.status === 200 ? answerOf(call) : { rejected: igdbFailure('HTTP_ERROR', call.status) },
                 ],
             ]
         }),
@@ -1153,17 +1102,6 @@ function manageModel(history: ManageHistory): readonly Entry[] {
 // ---------------------------------------------------------------------------------------------------------------
 // The management client: the driver.
 
-// A Response whose json() hands the built value over as it is, as a custom fetch may.
-class Handed extends Response {
-    readonly #value: unknown
-    constructor(value: unknown, text: string) {
-        super(text, { headers: { 'content-type': 'application/json' } })
-        this.#value = value
-    }
-    override json(): Promise<unknown> {
-        return Promise.resolve(this.#value)
-    }
-}
 const buildWebhook = (label: string): object =>
     Object.assign(
         Object.create(WEBHOOKS[label]!.inherited ?? Object.prototype) as object,
@@ -1177,33 +1115,12 @@ function responseOf(call: ManageCall): Response {
     const value = 'webhook' in reply ? buildWebhook(reply.webhook) : reply.webhooks.map(buildWebhook)
     return call.delivery === 'handed' ? new Handed(value, JSON.stringify(value)) : Response.json(value)
 }
-function manageClientOf(kind: ClientKind, fetch: typeof globalThis.fetch): unknown {
-    if (kind === 'api') return createIgdbClient({ clientId: 'id', accessToken: 'token', fetch })
-    if (kind === 'proxy')
-        return createIgdbClient({
-            clientId: 'id',
-            accessToken: 'token',
-            baseURL: 'https://proxy.example/igdb/v4',
-            fetch,
-        })
-    if (kind === 'emulator') return createIgdbClient({ emulator: createIgdbEmulator() })
-    if (kind === 'null') return null
-    if (kind === 'plain object') return { query: () => undefined }
-    if (kind === 'forged primitive internals') return { [Symbol.for('@liry24/igdb/client-internals')]: 1 }
-    return { [Symbol.for('@liry24/igdb/client-internals')]: null }
-}
-const urlOf = (input: string | URL | Request): string =>
-    typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-const describeError = (error: unknown): unknown =>
-    error instanceof IgdbError
-        ? { class: errorClass(error), code: error.code, phase: error.phase, status: error.status }
-        : { class: errorClass(error) }
 function paramsOf(params: Params): unknown {
     if ('odd' in params) return params.odd === 'null' ? null : 'https://example.com/hook'
     return { url: URLS[params.url]![0], method: METHODS[params.method]![0], secret: SECRETS[params.secret]![0] }
 }
 
-async function runManage(history: ManageHistory, observe: (checkpoint: string, value: unknown) => void): Promise<void> {
+async function runManage(history: ManageHistory, observe: Observe): Promise<void> {
     let current: ManageCall | undefined
     let requests: unknown[] = []
     const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -1221,7 +1138,7 @@ async function runManage(history: ManageHistory, observe: (checkpoint: string, v
     let webhooks: ReturnType<typeof createIgdbWebhooks>
     let methods: string[]
     try {
-        webhooks = createIgdbWebhooks(manageClientOf(history.client, fetch) as IgdbClient)
+        webhooks = createIgdbWebhooks(createTestClient(history.client, fetch) as IgdbClient)
         methods = Object.keys(webhooks)
     } catch (error) {
         observe('created', { threw: errorClass(error) })
@@ -1246,7 +1163,7 @@ async function runManage(history: ManageHistory, observe: (checkpoint: string, v
         try {
             answer = { resolved: ownCopy(await runs[call.op]()) }
         } catch (error) {
-            answer = { rejected: describeError(error) }
+            answer = { rejected: describeIgdbError(error) }
         }
         observe(`requests ${index}`, requests)
         observe(`answer ${index}`, answer)
@@ -1325,7 +1242,7 @@ oracleProperty<ManageHistory, readonly Entry[]>({
         statement:
             'For every client (one made by createIgdbClient() through its default or another base URL, an emulator client, or something else) and every register, list, get, delete or test call with any arguments, status and reply: createIgdbWebhooks() throws a TypeError for anything but a client made by createIgdbClient(); a call whose endpoint is search or no IGDB endpoint, whose webhook or entity ID is no positive safe integer, or (register) whose url is no https URL without credentials, hash or control characters, whose method is not create, update or delete, or whose secret is no non-blank string without control characters, rejects with a TypeError and sends nothing, and so does any call on an emulator client; a signal aborted before the call rejects with IgdbError ABORTED and sends nothing. Otherwise it sends, with the client credentials: register POST {base}{endpoint}/webhooks/ with the form body url (normalised), method and secret; list GET {base}webhooks/; get GET and delete DELETE {base}webhooks/{id}; test POST {base}{endpoint}/webhooks/test/{id}?entityId={entityId}. A status other than 2xx rejects with IgdbError HTTP_ERROR and the status. register, get and delete resolve to the webhook when the reply is one webhook or an array of exactly one, list to the array when every item is a webhook (an own id that is a positive safe integer, an own string url and an own boolean active), and otherwise reject with IgdbError INVALID_RESPONSE; test resolves to the JSON value of the reply, its text when it is no JSON, or "" when it is blank.',
         authority:
-            'IGDB API docs "Webhooks" (POST /v4/{endpoint}/webhooks/ with url, method and secret as form fields; GET /v4/webhooks/; GET and DELETE /v4/webhooks/{id}; POST /v4/{endpoint}/webhooks/test/{id}?entityId=); JSDoc of createIgdbWebhooks and IgdbWebhooksClient (@throws TypeError for an invalid endpoint, url, method or secret; IDs are positive integers); README "Webhooks"; tests/webhooks.test.ts "supports register, list, get, delete, and test via client.webhooks" and "hardens webhook registration URL/secret/endpoint validation and allows plain-text test responses"; maintainer decision C6 (inherited properties are not read).',
+            'IGDB API docs "Webhooks" (POST /v4/{endpoint}/webhooks/ with url, method and secret as form fields; GET /v4/webhooks/; GET and DELETE /v4/webhooks/{id}; POST /v4/{endpoint}/webhooks/test/{id}?entityId=); JSDoc of createIgdbWebhooks and IgdbWebhooksClient (@throws TypeError for an invalid endpoint, url, method or secret; IDs are positive integers); README "Webhooks" (webhook validation and plain-text test responses); maintainer decision C6 (inherited properties are not read).',
         limits: 'Which error a call rejects with when several are owed, and the messages, are outside the law (B6). A URL whose fragment is empty (a bare "#") passes the fragment check and is sent with its "#": a design question left out of the histories. How the client joins its base URL, retries and times out is the transport law.',
     },
     histories: {
@@ -1413,9 +1330,9 @@ oracleProperty<ManageHistory, readonly Entry[]>({
                 build: () => ({ ...calling({}), client: 'forged internals' }),
             },
             {
-                name: 'forged primitive client',
+                name: 'forged null client',
                 enters: ['no client'],
-                build: () => ({ ...calling({}), client: 'forged primitive internals' }),
+                build: () => ({ ...calling({}), client: 'forged null internals' }),
             },
             {
                 name: 'through a proxy',
@@ -1427,8 +1344,7 @@ oracleProperty<ManageHistory, readonly Entry[]>({
     reached: manageReached,
     model: manageModel,
     driver: runManage,
-    check: (_history, observations, expected) =>
-        compareTrace('webhooks/manage', observations, settleChoices(observations, expected)),
+    check: settledTraceCheck('webhooks/manage'),
     calibrations: [
         {
             name: 'an http URL registered',
@@ -1458,7 +1374,7 @@ oracleProperty<ManageHistory, readonly Entry[]>({
             name: 'a plain-text test refused',
             law: 'webhooks/manage',
             history: { constructed: 'test' },
-            corrupt: (trace) => replaceAt(trace, 'answer 0', () => ({ rejected: failure('INVALID_RESPONSE') })),
+            corrupt: (trace) => replaceAt(trace, 'answer 0', () => ({ rejected: igdbFailure('INVALID_RESPONSE') })),
         },
     ],
 })

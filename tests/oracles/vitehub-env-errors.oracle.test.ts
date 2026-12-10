@@ -14,17 +14,16 @@ toResponse(error) // 429 { code, why, fix }
 The laws: `igdbEnv()` declares `clientId` and the secret `clientSecret`, optional unless `optional: false`, read from
 the given source names (trimmed) or `TWITCH_*`/`IGDB_*`, and a boolean `emulator` from `IGDB_USE_EMULATOR` with
 `emulator: true`, or from a given emulator source unless `emulator: false`; a source that is not a non-empty string or list of non-empty strings throws a TypeError (README
-"igdbEnv()", JSDoc of IgdbEnvOptions, tests/vitehub.test.ts "igdbEnv()"). The configuration takes each credential from
+"igdbEnv()", JSDoc of IgdbEnvOptions). The configuration takes each credential from
 the explicit option when one is given and otherwise from the env group (`env` as a function, an object, or the
 `useServerEnv()` group named by `env`, default `igdb`), unseals SecretEnv credentials, keeps only non-blank strings without
 line breaks, reads a boolean `emulator` flag from the group only, treats a missing Env registry (`ENV_NOT_GENERATED`)
 as no group and rethrows any other Server Env error, and does not read Server Env at all when `emulator: false` comes
-with a usable explicit client ID and credential (JSDoc of ViteHubIgdbOptions; tests "unseals SecretEnv from
-useServerEnv() lazily", "skips useServerEnv() when explicit credentials and emulator: false are supplied", "useIgdb()
-Server Env errors"). `mapIgdbError()` turns every IgdbError into the Result error its code, status and phase select,
+with a usable explicit client ID and credential (JSDoc of ViteHubIgdbOptions; lazy SecretEnv unsealing and Server Env
+error handling). `mapIgdbError()` turns every IgdbError into the Result error its code, status and phase select,
 with the IgdbError as its cause, returns a Result error unchanged, and rethrows anything else; each Result error carries
 its code, HTTP status, why, fix, docs and data, and `toResponse()` answers with that status and its code, why and fix
-(README "Errors", JSDoc of igdbErrors, tests "maps IGDB failures to igdbErrors Results").
+(README "Errors", JSDoc of igdbErrors).
 
 How the oracle knows. The env law compares a summary of each declaration (required, secret, source names). The
 configuration law replays a table of precedence rules over generated options and env groups; `useServerEnv()` is
@@ -41,7 +40,16 @@ import { vi } from 'vitest'
 import { IgdbError } from '../../src/errors.ts'
 import { igdbEnv, resolveIgdbConfiguration } from '../../src/vitehub/env.ts'
 import { igdbErrors, mapIgdbError } from '../../src/vitehub/errors.ts'
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
+import {
+    compareTrace,
+    constructions,
+    errorClass,
+    replaceAt,
+    SEEDS,
+    traceCheck,
+    weighted,
+    type Entry,
+} from './support.ts'
 
 const serverEnv = vi.hoisted(() => ({ read: (): unknown => undefined, reads: 0 }))
 vi.mock('vite-hub/env', async (importOriginal) => {
@@ -167,7 +175,7 @@ oracleProperty<EnvOptionsHistory, readonly Entry[]>({
         statement:
             'For every igdbEnv() options, the declarations are clientId and the secret clientSecret, required only with optional: false, read from the given source names trimmed (a string is one name) or from TWITCH_CLIENT_ID/IGDB_CLIENT_ID and TWITCH_CLIENT_SECRET/IGDB_CLIENT_SECRET, plus, with emulator: true or with an emulator source and no emulator option, an optional emulator field read from the given names or IGDB_USE_EMULATOR; each declaration has a description for the Server Env listing; a given source that is not a non-empty string or a non-empty list of non-empty strings throws a TypeError, the emulator source too when the field is not declared.',
         authority:
-            'README "igdbEnv()"; JSDoc of IgdbEnvOptions and IgdbEnvSources in src/vitehub/types.ts; tests/vitehub.test.ts igdbEnv() "declares optional clientId and secret clientSecret, and no emulator flag by default", "declares the boolean IGDB_USE_EMULATOR flag with emulator: true", "supports required credentials, omitting emulator, and custom source names", "rejects empty or non-string source overrides", and "validates baseURL, retry, and rateLimit eagerly in useIgdb() and enables emulator env when sources.emulator is passed".',
+            'README "igdbEnv()"; JSDoc of IgdbEnvOptions and IgdbEnvSources in src/vitehub/types.ts; eager option normalization and emulator env activation when sources.emulator is passed.',
         limits: 'Checking an emulator source when the field is not declared is the current design. The JSDoc of IgdbEnvOptions.emulator still says its default is false without naming the emulator source. The description texts are the current copy: only that each declaration has one is compared.',
     },
     // Each option decides its own work: a source left out is not normalized.
@@ -177,56 +185,53 @@ oracleProperty<EnvOptionsHistory, readonly Entry[]>({
         runs: 150,
         fixedSeeds: SEEDS,
         states: ['defaults', 'custom names', 'emulator declared', 'required', 'invalid source'],
-        constructed: [
-            {
-                name: 'defaults',
-                enters: ['defaults'],
-                build: () => ({
+        constructed: constructions<EnvOptionsHistory>([
+            [
+                'defaults',
+                {
                     optional: ABSENT,
                     emulator: ABSENT,
                     clientId: ABSENT,
                     clientSecret: ABSENT,
                     emulatorSource: ABSENT,
                     sources: false,
-                }),
-            },
-            {
-                name: 'custom names',
-                enters: ['custom names', 'emulator declared'],
-                build: () => ({
+                },
+            ],
+            [
+                'custom names',
+                {
                     optional: true,
                     emulator: true,
                     clientId: ' MY_ID ',
                     clientSecret: TWO_NAMES,
                     emulatorSource: 'MY_ID',
                     sources: true,
-                }),
-            },
-            {
-                name: 'required',
-                enters: ['required'],
-                build: () => ({
+                },
+                ['emulator declared'],
+            ],
+            [
+                'required',
+                {
                     optional: false,
                     emulator: false,
                     clientId: ABSENT,
                     clientSecret: ABSENT,
                     emulatorSource: ABSENT,
                     sources: true,
-                }),
-            },
-            {
-                name: 'invalid source',
-                enters: ['invalid source'],
-                build: () => ({
+                },
+            ],
+            [
+                'invalid source',
+                {
                     optional: ABSENT,
                     emulator: false,
                     clientId: ABSENT,
                     clientSecret: ABSENT,
                     emulatorSource: BLANK_IN_LIST,
                     sources: true,
-                }),
-            },
-        ],
+                },
+            ],
+        ]),
     },
     reached: (history) => {
         const [[, declared]] = envModel(history) as [Entry]
@@ -248,7 +253,7 @@ oracleProperty<EnvOptionsHistory, readonly Entry[]>({
     },
     model: envModel,
     driver: runEnv,
-    check: (_history, observations, expected) => compareTrace('vitehub/env-declarations', observations, expected),
+    check: traceCheck('vitehub/env-declarations'),
     calibrations: [
         {
             name: 'names not trimmed',
@@ -326,17 +331,17 @@ const configHistory: fc.Arbitrary<ConfigHistory> = fc.record({
         'array',
     ),
     group: groupArbitrary,
-    serverEnv: fc.oneof(
-        { weight: 6, arbitrary: fc.constant<ServerEnv>('groups') },
-        {
-            weight: 1,
-            arbitrary: fc.constantFrom<ServerEnv>(
+    serverEnv: weighted(
+        [6, fc.constant<ServerEnv>('groups')],
+        [
+            1,
+            fc.constantFrom<ServerEnv>(
                 'not generated',
                 'not generated message only',
                 'required missing',
                 'not a record',
             ),
-        },
+        ],
     ),
 })
 const TEXT: Record<Value, unknown> = {
@@ -478,7 +483,7 @@ oracleProperty<ConfigHistory, readonly Entry[]>({
         statement:
             "For every explicit options, env choice and Server Env, the resolved configuration takes clientId, clientSecret and accessToken from the explicit option when it is given and otherwise from the env group, unseals SecretEnv credentials (a SecretEnv client ID yields none), and keeps a value only when it is a non-blank string without line breaks; the group is what an env function returns or an env object, when it is a plain object, and otherwise the useServerEnv() group named by env (default 'igdb'), which also reports its envKey; the emulator flag is a boolean emulator field of the group; a Server Env that is not generated (ENV_NOT_GENERATED) or not an object is no group, and any other Server Env error is rethrown; with emulator: false, a usable explicit clientId and a usable explicit credential are used without reading Server Env.",
         authority:
-            'JSDoc of ViteHubIgdbOptions (clientId/clientSecret/accessToken "overrides server env", env) in src/vitehub/types.ts; tests/vitehub.test.ts "unseals SecretEnv from useServerEnv() lazily per execution without leaking secrets", "skips useServerEnv() when explicit credentials and emulator: false are supplied", "treats the real ENV_NOT_GENERATED diagnostic as an unconfigured Server Env", "rethrows ENV_REQUIRED_MISSING from execution and mode()".',
+            'JSDoc of ViteHubIgdbOptions (clientId/clientSecret/accessToken "overrides server env", env) in src/vitehub/types.ts; lazy SecretEnv.unseal() without leaking secrets, explicit credential + emulator: false skipping useServerEnv(), ENV_NOT_GENERATED handling, and rethrowing ENV_REQUIRED_MISSING.',
         limits: 'An explicit option that is given but unusable (blank) hides the env value instead of falling back to it, and a SecretEnv client ID is not unsealed: the current design.',
     },
     // A plain value is told from a record without more work than the check itself.
@@ -645,10 +650,10 @@ type Failure =
       }
     | { readonly kind: 'result'; readonly code: 'IGDB_TIMEOUT' | 'IGDB_CONFIG_MISSING' }
     | { readonly kind: 'other'; readonly value: 'TypeError' | 'string' | 'object' }
-const failure: fc.Arbitrary<Failure> = fc.oneof(
-    {
-        weight: 8,
-        arbitrary: fc.record({
+const failure: fc.Arbitrary<Failure> = weighted(
+    [
+        8,
+        fc.record({
             kind: fc.constant('igdb' as const),
             code: fc.constantFrom(
                 'HTTP_ERROR' as const,
@@ -663,21 +668,21 @@ const failure: fc.Arbitrary<Failure> = fc.oneof(
             status: fc.constantFrom<number | typeof ABSENT>(ABSENT, 400, 401, 429, 500, 503),
             retryAfter: fc.constantFrom<number | typeof ABSENT>(ABSENT, 0, 2.5, 120),
         }),
-    },
-    {
-        weight: 1,
-        arbitrary: fc.record({
+    ],
+    [
+        1,
+        fc.record({
             kind: fc.constant('result' as const),
             code: fc.constantFrom('IGDB_TIMEOUT' as const, 'IGDB_CONFIG_MISSING' as const),
         }),
-    },
-    {
-        weight: 1,
-        arbitrary: fc.record({
+    ],
+    [
+        1,
+        fc.record({
             kind: fc.constant('other' as const),
             value: fc.constantFrom('TypeError' as const, 'string' as const, 'object' as const),
         }),
-    },
+    ],
 )
 // The README's error table: the Result error each IgdbError becomes.
 const STATUS: Record<string, number> = {
@@ -860,7 +865,7 @@ oracleProperty<readonly Failure[], readonly Entry[]>({
         statement:
             "For every failure, mapIgdbError() returns a Result error whose cause is the IgdbError: TIMEOUT, ABORTED and NETWORK_ERROR become IGDB_TIMEOUT (504), IGDB_ABORTED (499) and IGDB_NETWORK_ERROR (502) with data { phase }; HTTP_ERROR 429 becomes IGDB_RATE_LIMITED (429) with data { status: 429, retryAfter? }; another HTTP_ERROR becomes IGDB_AUTH_FAILED in the auth phase and IGDB_UPSTREAM_ERROR otherwise (502, data { status? }); any other code becomes IGDB_AUTH_FAILED in the auth phase and IGDB_UPSTREAM_ERROR otherwise, with no data; a Result error is returned unchanged and anything else is rethrown. Each Result error has its code as name, its why and fix texts, docs at https://github.com/liry24/igdb#vitehub/<code>, is recognized by igdbErrors.is and its own code's is, serializes to { name, code, why, fix, docs, data }, and toResponse() answers with its status and { code, why, fix }.",
         authority:
-            'README "Errors" table (codes, statuses, data); JSDoc of igdbErrors and mapIgdbError in src/vitehub/errors.ts; IgdbErrorDataMap and IgdbResultErrorJSON (which declares data) in src/vitehub/types.ts; maintainer decision E1 (JSON carries data); tests/vitehub.test.ts "maps IGDB failures to igdbErrors Results compatible with vite-hub/runtime toResponse() and outer cache wrappers", "rethrows emulator onQuery non-IgdbError errors instead of swallowing programming bugs".',
+            'README "Errors" table (codes, statuses, data); JSDoc of igdbErrors and mapIgdbError in src/vitehub/errors.ts; IgdbErrorDataMap and IgdbResultErrorJSON (which declares data) in src/vitehub/types.ts; maintainer decision E1 (JSON carries data); JSDoc of vite-hub/runtime toResponse() compatibility and non-IgdbError rethrowing.',
         limits: 'The why and fix texts are the current copy.',
     },
     histories: {
@@ -923,7 +928,7 @@ oracleProperty<readonly Failure[], readonly Entry[]>({
     },
     model: errorsModel,
     driver: runErrors,
-    check: (_history, observations, expected) => compareTrace('vitehub/result-errors', observations, expected),
+    check: traceCheck('vitehub/result-errors'),
     calibrations: [
         {
             name: 'rate limit without its retry time',

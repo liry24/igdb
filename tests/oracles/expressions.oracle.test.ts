@@ -29,11 +29,11 @@ its kind and a copy of its values; an empty `inArray` is the constant `false` an
 `true`.
 
 The laws. For every expression tree and optional sort, `build()` holds exactly the clause the grammar writes, with string
-values as JSON string literals and numbers and booleans in JavaScript's own text (tests/expressions.test.ts; README
-"Filters, sorting, and execution"). For the same trees, the compiled plan mirrors the tree. For every string without a
+values as JSON string literals and numbers and booleans in JavaScript's own text (README
+"Filters, sorting, and execution"; JSDoc). For the same trees, the compiled plan mirrors the tree. For every string without a
 C0 control character other than tab, line feed and carriage return, without DEL and without a lone surrogate, its
 literal is one double-quoted JSON string that parses back to the same string, and every other string is refused with
-`TypeError` (tests/expressions.test.ts "escapes user text", "rejects control characters"). For every value outside the
+`TypeError` (JSDoc of escapeString). For every value outside the
 contract, each helper throws: `TypeError` for a value that is not a string, a boolean or a finite number (numeric
 helpers and string matchers ask for their own type), `RangeError` for a number whose text needs an exponent, an empty
 array-set list or an empty wildcard string. For every reference or expression that the library did not make for the
@@ -54,7 +54,7 @@ outside StringMatchOptions and is not generated. The bounds of the cache (6 name
 the current design: no document states them, and since every cached reference lives as long as the module, how much a
 process may keep is an open question.
 */
-import { oracleProperty } from '@tanstack/oracles'
+import { oracleProperty, type Observation } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 import { vi } from 'vitest'
 
@@ -90,7 +90,18 @@ import {
     serializePredicate,
     startsWith,
 } from '../../src/expressions.ts'
-import { compareTrace, outcome, replaceAt, SEEDS, type Entry } from './support.ts'
+import {
+    keepCheckpoints,
+    outcome,
+    patchCases,
+    pick,
+    replaceAt,
+    SEEDS,
+    traceCheck,
+    weighted,
+    type Entry,
+    type LooseFields,
+} from './support.ts'
 
 // ---------------------------------------------------------------------------------------------------------------
 // The history grammar: expression trees as plain records.
@@ -268,9 +279,7 @@ const expressionHistory = fc.record({ where: tree, sort, mixTrees: fc.boolean() 
 // The model: the documented clause grammar and the emulator's plan shape, written from the records.
 
 const OPERATORS: Record<CompareHelper, string> = { eq: '=', ne: '!=', gt: '>', gte: '>=', lt: '<', lte: '<=' }
-// Operator, brackets, and plan kind of each list helper (tests/expressions.test.ts "separates scalar membership, all
-// array values, and any array value" and "serializes string wildcards, case-insensitive matches, and array
-// set/negation operators"; emulator-bridge.ts PredicateAst).
+// Operator, brackets, and plan kind of each list helper (src/emulator-bridge.ts PredicateAst; JSDoc of array helpers).
 const LISTS: Record<ListHelper, { op: string; open: string; close: string; kind: string }> = {
     inArray: { op: '=', open: '(', close: ')', kind: 'in' },
     notInArray: { op: '!=', open: '(', close: ')', kind: 'notIn' },
@@ -359,7 +368,6 @@ function expectedBuild(history: ExpressionHistory): string {
 // ---------------------------------------------------------------------------------------------------------------
 // The driver: real helper calls on real field trees, inside the real where()/orderBy() callbacks.
 
-type LooseFields = { readonly [name: string]: LooseFields }
 type Helper = (...args: readonly unknown[]) => unknown
 const HELPERS: Record<string, Helper> = {
     eq,
@@ -539,6 +547,7 @@ function expressionReach(plan: ExpressionHistory): string[] {
     ]
 }
 
+const grp = (helper: 'and' | 'or', ...children: Tree[]): Group => ({ kind: 'group', helper, children })
 const leafEq = (value: Scalar): Leaf => ({ kind: 'compare', helper: 'eq', path: ['name'], value })
 const membership = (helper: ListHelper, values: readonly Scalar[], mutateAfter = false): Leaf => ({
     kind: 'list',
@@ -566,58 +575,22 @@ const EXPRESSION_CONSTRUCTIONS: readonly {
         name: 'nested groups',
         build: (base) => ({
             ...base,
-            where: {
-                kind: 'group',
-                helper: 'and',
-                children: [
-                    firstLeaf(base.where),
-                    { kind: 'group', helper: 'or', children: [leafEq('a'), membership('arrayOverlaps', [6, 48])] },
-                ],
-            },
+            where: grp('and', firstLeaf(base.where), grp('or', leafEq('a'), membership('arrayOverlaps', [6, 48]))),
         }),
     },
-    {
-        name: 'group of one',
-        build: (base) => ({
-            ...base,
-            where: { kind: 'group', helper: 'and', children: [ABSENT, leafEq(1)] },
-        }),
-    },
-    {
-        name: 'empty group',
-        build: (base) => ({
-            ...base,
-            where: { kind: 'group', helper: 'or', children: [ABSENT, ABSENT] },
-        }),
-    },
-    {
-        // and(eq(name, 'a'), or()) is eq(name, 'a') alone: the empty or() is no member.
-        name: 'empty group as a member',
-        build: (base) => ({
-            ...base,
-            where: {
-                kind: 'group',
-                helper: 'and',
-                children: [leafEq('a'), { kind: 'group', helper: 'or', children: [] }],
-            },
-        }),
-    },
+    { name: 'group of one', build: (base) => ({ ...base, where: grp('and', ABSENT, leafEq(1)) }) },
+    { name: 'empty group', build: (base) => ({ ...base, where: grp('or', ABSENT, ABSENT) }) },
+    // and(eq(name, 'a'), or()) is eq(name, 'a') alone: the empty or() is no member.
+    { name: 'empty group as a member', build: (base) => ({ ...base, where: grp('and', leafEq('a'), grp('or')) }) },
     {
         name: 'undefined slot',
-        build: (base) => ({
-            ...base,
-            where: { kind: 'group', helper: 'or', children: [leafEq(true), ABSENT, firstLeaf(base.where)] },
-        }),
+        build: (base) => ({ ...base, where: grp('or', leafEq(true), ABSENT, firstLeaf(base.where)) }),
     },
     {
         name: 'empty membership list',
         build: (base) => ({
             ...base,
-            where: {
-                kind: 'group',
-                helper: 'and',
-                children: [leafEq('Zelda'), membership('inArray', []), membership('notInArray', [])],
-            },
+            where: grp('and', leafEq('Zelda'), membership('inArray', []), membership('notInArray', [])),
         }),
     },
     { name: 'list mutated after creation', build: (base) => ({ ...base, where: membership('inArray', [1, 2], true) }) },
@@ -626,7 +599,7 @@ const EXPRESSION_CONSTRUCTIONS: readonly {
         build: (base) => ({
             ...base,
             mixTrees: true,
-            where: { kind: 'group', helper: 'and', children: [leafEq(1), leafEq('Zelda'), firstLeaf(base.where)] },
+            where: grp('and', leafEq(1), leafEq('Zelda'), firstLeaf(base.where)),
         }),
     },
     { name: 'string value', build: (base) => ({ ...base, where: leafEq(INJECTION) }) },
@@ -634,37 +607,26 @@ const EXPRESSION_CONSTRUCTIONS: readonly {
         name: 'array set operators',
         build: (base) => ({
             ...base,
-            where: {
-                kind: 'group',
-                helper: 'or',
-                children: [
-                    membership('arrayEquals', [48]),
-                    membership('arrayNotContains', [6, 48]),
-                    membership('arrayNotOverlaps', ['a', 'b']),
-                ],
-            },
+            where: grp(
+                'or',
+                membership('arrayEquals', [48]),
+                membership('arrayNotContains', [6, 48]),
+                membership('arrayNotOverlaps', ['a', 'b']),
+            ),
         }),
     },
     {
         name: 'case-insensitive match',
         build: (base) => ({
             ...base,
-            where: {
-                kind: 'group',
-                helper: 'and',
-                children: [match('ieq', 'Zelda', 'none'), match('contains', 'a"b', 'false')],
-            },
+            where: grp('and', match('ieq', 'Zelda', 'none'), match('contains', 'a"b', 'false')),
         }),
     },
     {
         name: 'wildcard match',
         build: (base) => ({
             ...base,
-            where: {
-                kind: 'group',
-                helper: 'or',
-                children: [match('startsWith', 'Super', 'none'), match('endsWith', '*', 'undefined')],
-            },
+            where: grp('or', match('startsWith', 'Super', 'none'), match('endsWith', '*', 'undefined')),
         }),
     },
     {
@@ -688,7 +650,7 @@ oracleProperty<ExpressionHistory, readonly Entry[]>({
         statement:
             "For every tree of eq/ne/gt/gte/lt/lte, inArray/notInArray/arrayContains/arrayOverlaps/arrayEquals/arrayNotContains/arrayNotOverlaps, ieq/startsWith/endsWith/contains, isNull/isNotNull, and and/or with undefined slots, and every optional asc/desc sort, every condition and sort token is frozen, and query.where(...).orderBy(...).build() holds `where <clause>;` and `sort <path> <direction>;` where a leaf is `<dotted path> <operator> <value>`, lists are `(a,b)`, `[a,b]` (arrayContains, arrayNotContains) or `{a,b}` (arrayEquals) after `=` or, for the negated ones, `!=`, a string match is `= ` (case-sensitive, the default) or `~ ` (ieq, or caseSensitive false) before the literal with `*` after it (startsWith), before it (endsWith) or around it (contains), strings are JSON string literals, numbers and booleans are JavaScript text, null tests are `= null` / `!= null`, an empty inArray is `(id = 0 & id != 0)` and an empty notInArray `(id = 0 | id != 0)`, undefined slots drop out, an empty group adds no where clause, one member stands alone, and two or more are joined with ' & ' or ' | ' in one pair of parentheses; list values are those passed when the helper was called. The internal serializePredicate(condition, 'games') and serializeOrder(sort, 'games') return the same clause and `<path> <direction>` text.",
         authority:
-            'tests/expressions.test.ts (grouping, each comparison and null predicate, escaping, list operators, empty lists, snapshot of list values, relation paths, conditions from another field tree, "serializes string wildcards, case-insensitive matches, and array set/negation operators"); README.md "Filters, sorting, and execution"; JSDoc of and/or/inArray/notInArray/ieq/startsWith/endsWith/contains/arrayEquals/arrayNotContains/arrayNotOverlaps and StringMatchOptions.caseSensitive ("Default: true") in src/expressions.ts.',
+            'README.md "Filters, sorting, and execution"; JSDoc of and/or/inArray/notInArray/ieq/startsWith/endsWith/contains/arrayEquals/arrayNotContains/arrayNotOverlaps and StringMatchOptions.caseSensitive ("Default: true") in src/expressions.ts.',
         limits: 'Numbers whose JavaScript text uses an exponent are refused (expressions/invalid-values-throw), so they are not generated here. Lists are homogeneous, as the helper types require; at runtime a mixed list is written the same way. Field names are common IGDB names and generated lower-case names; which names are legal is expressions/unforgeable-references. Since createFields keeps one root per endpoint, the two field trees of a history are one tree.',
     },
     histories: expressionHistories,
@@ -700,12 +662,7 @@ oracleProperty<ExpressionHistory, readonly Entry[]>({
     ],
     // The text law reads the text observations; the plan observations belong to expressions/emulator-plan.
     driver: runExpression,
-    check: (_plan, observations, expected) =>
-        compareTrace(
-            'expressions/clause-text',
-            observations.filter((entry) => !entry.checkpoint.startsWith('plan ')),
-            expected,
-        ),
+    check: traceCheck('expressions/clause-text', (checkpoint) => !checkpoint.startsWith('plan ')),
     calibrations: [
         {
             // Flattening nested groups changes the grouping the caller wrote.
@@ -749,7 +706,7 @@ oracleProperty<ExpressionHistory, readonly Entry[]>({
         statement:
             "For every tree and sort of expressions/clause-text, the structured plan compiled for the emulator mirrors the tree: a comparison is { kind: 'compare', path, op, value } with the clause operator, a string match is { kind: 'stringMatch', path, mode: 'exact' | 'prefix' | 'postfix' | 'infix', value, caseSensitive }, a list is { kind: 'in' | 'notIn' | 'arrayContains' | 'arrayOverlaps' | 'arrayEquals' | 'arrayNotContains' | 'arrayNotOverlaps', path, values } with the values passed at creation, isNull/isNotNull are { kind, path }, an empty inArray is { kind: 'const', value: false } and an empty notInArray { kind: 'const', value: true }, undefined slots drop out, one member stands alone, an empty group is no plan, two or more members are { kind: 'and' | 'or', children }, and a sort is { path, direction }.",
         authority:
-            'src/emulator-bridge.ts PredicateAst and OrderAst (the plan contract between queries and @liry24/igdb/emulator); JSDoc of inArray/notInArray ("An empty list matches no records" / "matches every record"); tests/expressions.test.ts.',
+            'src/emulator-bridge.ts PredicateAst and OrderAst (the plan contract between queries and @liry24/igdb/emulator); JSDoc of inArray/notInArray ("An empty list matches no records" / "matches every record").',
         limits: "The plan is read through the internal compilePredicate/compileOrder that query.where() and query.orderBy() call; how the emulator evaluates it is the emulator oracles' business.",
     },
     histories: expressionHistories,
@@ -762,12 +719,7 @@ oracleProperty<ExpressionHistory, readonly Entry[]>({
         ],
     ],
     driver: runExpression,
-    check: (_plan, observations, expected) =>
-        compareTrace(
-            'expressions/emulator-plan',
-            observations.filter((entry) => entry.checkpoint.startsWith('plan ')),
-            expected,
-        ),
+    check: keepCheckpoints('expressions/emulator-plan', ['plan '], true),
     calibrations: [
         {
             name: 'empty membership list matches everything',
@@ -820,7 +772,7 @@ oracleProperty<LiteralHistory, readonly Entry[]>({
         statement:
             'For every JavaScript string s with no C0 control character other than tab, line feed and carriage return, no DEL and no lone surrogate, including quotes, backslashes, semicolons, line breaks and astral characters, the literal written for s (by escapeString, by eq(field, s), ieq(field, s) and contains(field, s), inside inArray(field, [s]), and by query.search(s)) is one double-quoted JSON string literal that JSON.parse turns back into exactly s, so user text can never end the literal and inject APICalypse; for every other string each of these throws TypeError.',
         authority:
-            'tests/expressions.test.ts "escapes user text inside a single APICalypse string value" and "rejects control characters, empty wildcard strings, and scientific notation scalars"; JSDoc of escapeString ("The shared serializer for APICalypse string values"); README.md "Filters, sorting, and execution".',
+            'JSDoc of escapeString ("The shared serializer for APICalypse string values"); README.md "Filters, sorting, and execution" (string escaping and rejected control characters).',
         limits: 'The law fixes the literal as a JSON string literal; whether IGDB reads every JSON escape (such as \\u2028) the same way is outside what the oracle can observe. contains is given non-empty strings: an empty wildcard is expressions/invalid-values-throw.',
     },
     histories: {
@@ -857,38 +809,14 @@ oracleProperty<LiteralHistory, readonly Entry[]>({
         fixedSeeds: SEEDS,
         states: ['quote and backslash', 'line break', 'astral character', 'control character', 'DEL', 'lone surrogate'],
         // Built from the special-character alphabet, so each one is a string the arbitrary generates.
-        constructed: [
-            {
-                name: 'quote and backslash',
-                enters: ['quote and backslash'],
-                build: (base: LiteralHistory): LiteralHistory => ({ ...base, value: 'a"; \\"a' }),
-            },
-            {
-                name: 'line break',
-                enters: ['line break'],
-                build: (base: LiteralHistory): LiteralHistory => ({ ...base, value: `a\na\r${LINE_SEPARATOR}\t` }),
-            },
-            {
-                name: 'astral character',
-                enters: ['astral character'],
-                build: (base: LiteralHistory): LiteralHistory => ({ ...base, value: 'a\u{1F3AE}' }),
-            },
-            {
-                name: 'control character',
-                enters: ['control character'],
-                build: (base: LiteralHistory): LiteralHistory => ({ ...base, value: 'a\u0000a' }),
-            },
-            {
-                name: 'DEL',
-                enters: ['DEL'],
-                build: (base: LiteralHistory): LiteralHistory => ({ ...base, value: '\u007f' }),
-            },
-            {
-                name: 'lone surrogate',
-                enters: ['lone surrogate'],
-                build: (base: LiteralHistory): LiteralHistory => ({ ...base, value: 'a\ud800a\udfff' }),
-            },
-        ],
+        constructed: patchCases<LiteralHistory>([
+            ['quote and backslash', { value: 'a"; \\"a' }],
+            ['line break', { value: `a\na\r${LINE_SEPARATOR}\t` }],
+            ['astral character', { value: 'a\u{1F3AE}' }],
+            ['control character', { value: 'a\u0000a' }],
+            ['DEL', { value: '\u007f' }],
+            ['lone surrogate', { value: 'a\ud800a\udfff' }],
+        ]),
     },
     reached: (plan) => [
         ...(plan.value.includes('"') && plan.value.includes('\\') ? ['quote and backslash'] : []),
@@ -952,8 +880,7 @@ oracleProperty<LiteralHistory, readonly Entry[]>({
         }
         observe('literal', readsAs)
     },
-    check: (_plan, observations, expected) =>
-        compareTrace('expressions/string-literal-round-trip', observations, expected),
+    check: traceCheck('expressions/string-literal-round-trip'),
     calibrations: [
         {
             name: 'quote not escaped',
@@ -1029,13 +956,12 @@ type ValueHistory = {
     readonly pick: number
 }
 
-const pickOf = <T>(values: readonly T[], index: number): T => values[index % values.length] as T
 // Numbers whose JavaScript text needs an exponent: 1e21 and above, or below 1e-6, in magnitude.
 const EXPONENT_NUMBERS = [1e21, -1e21, 5e-7, -1e-7, Number.MAX_VALUE, Number.MIN_VALUE, 2 ** 70]
 const CONTROL_STRINGS = ['a\u0000b', '\u001f', '\u007f', 'x\u000by', '\u0008']
 const LONE_SURROGATES = ['a\ud800', '\udc00b', '\udbff\udbff', '\udfff']
 const BAD_CASE_OPTIONS = ['yes', 1, 0, {}, 'false']
-const BAD: Record<Exclude<BadValue, 'bad case option'>, (pick: number) => unknown> = {
+const BAD: Record<Exclude<BadValue, 'bad case option'>, (index: number) => unknown> = {
     NaN: () => Number.NaN,
     Infinity: () => Number.POSITIVE_INFINITY,
     '-Infinity': () => Number.NEGATIVE_INFINITY,
@@ -1047,9 +973,9 @@ const BAD: Record<Exclude<BadValue, 'bad case option'>, (pick: number) => unknow
     date: () => new Date(0),
     string: () => '80',
     boolean: () => true,
-    exponent: (pick) => pickOf(EXPONENT_NUMBERS, pick),
-    'control string': (pick) => pickOf(CONTROL_STRINGS, pick),
-    'lone surrogate': (pick) => pickOf(LONE_SURROGATES, pick),
+    exponent: (index) => pick(EXPONENT_NUMBERS, index),
+    'control string': (index) => pick(CONTROL_STRINGS, index),
+    'lone surrogate': (index) => pick(LONE_SURROGATES, index),
     'empty string': () => '',
     // An empty array has a length of 0 like an empty string, and is still not a string.
     'empty array': () => [],
@@ -1092,6 +1018,13 @@ function expectedValueOutcome(plan: ValueHistory): string {
 const goodValueFor = (helper: ValueHistory['helper']): unknown =>
     isListHelper(helper) ? [1] : NUMERIC.has(helper) ? 1 : 'Zelda'
 
+const outcomeAccepted = (name: string, constructed: string, value = 'accepted') => ({
+    name,
+    law: 'expressions/invalid-values-throw',
+    history: { constructed },
+    corrupt: (trace: ReadonlyArray<Observation>) => replaceAt(trace, 'outcome', () => value),
+})
+
 oracleProperty<ValueHistory, readonly Entry[]>({
     id: 'expressions/invalid-values-throw',
     owns: ['src/expressions.ts', 'src/errors.ts'],
@@ -1099,7 +1032,7 @@ oracleProperty<ValueHistory, readonly Entry[]>({
         statement:
             'For every comparison helper and every value that is not a string, a boolean or a finite number (NaN, ±Infinity, null, undefined, objects, bigints, symbols, dates), and for gt/gte/lt/lte also every string or boolean, the helper throws TypeError; a finite number whose JavaScript text needs an exponent throws RangeError, and a string with a C0 control character other than tab, line feed and carriage return, DEL or a lone surrogate throws TypeError. For every list helper, a value list that is not an array, is sparse, or holds such a value at any position throws the same error, and an empty list throws RangeError for arrayContains, arrayOverlaps, arrayEquals, arrayNotContains and arrayNotOverlaps while inArray and notInArray accept it. For every string matcher, a value that is not a string throws TypeError, an empty string throws RangeError for startsWith, endsWith and contains while ieq accepts it, and a caseSensitive that is not a boolean throws TypeError. escapeString throws TypeError for every non-string and every string with such a character.',
         authority:
-            'tests/expressions.test.ts "rejects a non-finite value", "rejects values that would require implicit object coercion", "enforces numeric operators for JavaScript callers as well", "uses explicit tautologies and contradictions for empty scalar lists", "serializes string wildcards, case-insensitive matches, and array set/negation operators" (empty array-set lists), "rejects control characters, empty wildcard strings, and scientific notation scalars"; JSDoc of arrayOverlaps ("The list must be nonempty") and of arrayEquals/arrayNotContains/arrayNotOverlaps ("@throws {RangeError} When values is empty").',
+            'JSDoc of comparison/list/matcher helpers, arrayOverlaps ("The list must be nonempty"), arrayEquals/arrayNotContains/arrayNotOverlaps ("@throws {RangeError} When values is empty"), and escapeString (finite non-exponential numbers, no control characters or lone surrogates, non-empty wildcards).',
         limits: 'The error messages are not part of the law, nor which error a call with several broken arguments reports. A null caseSensitive is outside StringMatchOptions and is not generated.',
     },
     histories: {
@@ -1125,83 +1058,18 @@ oracleProperty<ValueHistory, readonly Entry[]>({
             'empty array to a wildcard matcher',
             'bad case option',
         ],
-        constructed: [
-            {
-                name: 'numeric helper given a string',
-                enters: ['numeric helper given a string'],
-                build: (base: ValueHistory): ValueHistory => ({ ...base, helper: 'gte', bad: 'string' }),
-            },
-            {
-                name: 'bad value inside a list',
-                enters: ['bad value inside a list'],
-                build: (base: ValueHistory): ValueHistory => ({
-                    ...base,
-                    helper: 'arrayOverlaps',
-                    shape: 'value',
-                    bad: 'NaN',
-                    good: [6, 48],
-                }),
-            },
-            {
-                name: 'sparse list',
-                enters: ['sparse list'],
-                build: (base: ValueHistory): ValueHistory => ({
-                    ...base,
-                    helper: 'inArray',
-                    shape: 'sparse',
-                    bad: 'NaN',
-                }),
-            },
-            {
-                name: 'empty array list',
-                enters: ['empty array list'],
-                build: (base: ValueHistory): ValueHistory => ({
-                    ...base,
-                    helper: 'arrayNotOverlaps',
-                    shape: 'empty',
-                    bad: 'NaN',
-                }),
-            },
-            {
-                name: 'not an array',
-                enters: ['not an array'],
-                build: (base: ValueHistory): ValueHistory => ({
-                    ...base,
-                    helper: 'notInArray',
-                    shape: 'not an array',
-                    bad: 'NaN',
-                }),
-            },
-            {
-                name: 'exponent number',
-                enters: ['exponent number'],
-                build: (base: ValueHistory): ValueHistory => ({ ...base, helper: 'gt', bad: 'exponent', pick: 2 }),
-            },
-            {
-                name: 'control character',
-                enters: ['control character'],
-                build: (base: ValueHistory): ValueHistory => ({ ...base, helper: 'eq', bad: 'control string' }),
-            },
-            {
-                name: 'empty wildcard',
-                enters: ['empty wildcard'],
-                build: (base: ValueHistory): ValueHistory => ({ ...base, helper: 'contains', bad: 'empty string' }),
-            },
-            {
-                name: 'empty array to a wildcard matcher',
-                enters: ['empty array to a wildcard matcher'],
-                build: (base: ValueHistory): ValueHistory => ({ ...base, helper: 'endsWith', bad: 'empty array' }),
-            },
-            {
-                name: 'bad case option',
-                enters: ['bad case option'],
-                build: (base: ValueHistory): ValueHistory => ({
-                    ...base,
-                    helper: 'startsWith',
-                    bad: 'bad case option',
-                }),
-            },
-        ],
+        constructed: patchCases<ValueHistory>([
+            ['numeric helper given a string', { helper: 'gte', bad: 'string' }],
+            ['bad value inside a list', { helper: 'arrayOverlaps', shape: 'value', bad: 'NaN', good: [6, 48] }],
+            ['sparse list', { helper: 'inArray', shape: 'sparse', bad: 'NaN' }],
+            ['empty array list', { helper: 'arrayNotOverlaps', shape: 'empty', bad: 'NaN' }],
+            ['not an array', { helper: 'notInArray', shape: 'not an array', bad: 'NaN' }],
+            ['exponent number', { helper: 'gt', bad: 'exponent', pick: 2 }],
+            ['control character', { helper: 'eq', bad: 'control string' }],
+            ['empty wildcard', { helper: 'contains', bad: 'empty string' }],
+            ['empty array to a wildcard matcher', { helper: 'endsWith', bad: 'empty array' }],
+            ['bad case option', { helper: 'startsWith', bad: 'bad case option' }],
+        ]),
     },
     reached: (plan) => [
         ...(NUMERIC.has(plan.helper) && (plan.bad === 'string' || plan.bad === 'boolean')
@@ -1247,7 +1115,7 @@ oracleProperty<ValueHistory, readonly Entry[]>({
                   ? games.name
                   : games.rating
             if (plan.bad === 'bad case option') {
-                const options = { caseSensitive: pickOf(BAD_CASE_OPTIONS, plan.pick) }
+                const options = { caseSensitive: pick(BAD_CASE_OPTIONS, plan.pick) }
                 if (plan.helper === 'escapeString') return (escapeString as Helper)('Zelda', options)
                 return HELPERS[plan.helper]!(ref, goodValueFor(plan.helper), options)
             }
@@ -1263,39 +1131,14 @@ oracleProperty<ValueHistory, readonly Entry[]>({
         })
         observe('outcome', 'threw' in result ? result.threw : 'accepted')
     },
-    check: (_plan, observations, expected) => compareTrace('expressions/invalid-values-throw', observations, expected),
+    check: traceCheck('expressions/invalid-values-throw'),
     calibrations: [
-        {
-            name: 'string coerced to a number',
-            law: 'expressions/invalid-values-throw',
-            history: { constructed: 'numeric helper given a string' },
-            corrupt: (trace) => replaceAt(trace, 'outcome', () => 'accepted'),
-        },
-        {
-            name: 'empty negated overlap accepted',
-            law: 'expressions/invalid-values-throw',
-            history: { constructed: 'empty array list' },
-            corrupt: (trace) => replaceAt(trace, 'outcome', () => 'accepted'),
-        },
-        {
-            name: 'exponent written',
-            law: 'expressions/invalid-values-throw',
-            history: { constructed: 'exponent number' },
-            corrupt: (trace) => replaceAt(trace, 'outcome', () => 'accepted'),
-        },
-        {
-            name: 'empty wildcard matches everything',
-            law: 'expressions/invalid-values-throw',
-            history: { constructed: 'empty wildcard' },
-            corrupt: (trace) => replaceAt(trace, 'outcome', () => 'accepted'),
-        },
-        {
-            // A guard that reads only the length of the value.
-            name: 'empty array read as an empty wildcard',
-            law: 'expressions/invalid-values-throw',
-            history: { constructed: 'empty array to a wildcard matcher' },
-            corrupt: (trace) => replaceAt(trace, 'outcome', () => 'RangeError'),
-        },
+        outcomeAccepted('string coerced to a number', 'numeric helper given a string'),
+        outcomeAccepted('empty negated overlap accepted', 'empty array list'),
+        outcomeAccepted('exponent written', 'exponent number'),
+        outcomeAccepted('empty wildcard matches everything', 'empty wildcard'),
+        // A guard that reads only the length of the value.
+        outcomeAccepted('empty array read as an empty wildcard', 'empty array to a wildcard matcher', 'RangeError'),
     ],
 })
 
@@ -1339,9 +1182,7 @@ const ENDPOINTS = ['platforms', 'covers', 'characters', 'companies'] as const
 const RESERVED = ['then', 'toJSON', 'toString', 'valueOf', 'constructor', 'prototype', '__proto__', 'hasOwnProperty']
 
 // What each forgery yields: TypeError for every rejection; reserved and symbol keys read as undefined; a field tree
-// is the empty JSON object (tests/expressions.test.ts "rejects forged references...", "rejects references and
-// conditions from another endpoint", "does not turn a field tree into a thenable or allow injected field paths",
-// "rejects control characters, empty wildcard strings, and scientific notation scalars": JSON.stringify(games)).
+// is the empty JSON object (`JSON.stringify(games)` is `{}`).
 const FORGERY_OUTCOMES: Record<Forgery, string> = {
     'forged reference': 'TypeError',
     'field tree root': 'TypeError',
@@ -1381,7 +1222,7 @@ function runForgery(plan: ReferenceHistory): unknown {
         'field tree root': () => eq(games as never, 1),
         'invalid field name': () => Reflect.get(ref(), plan.badName),
         'reserved key': () =>
-            Reflect.get(ref(), pickOf(RESERVED, plan.others + plan.at)) === undefined ? 'undefined' : 'defined',
+            Reflect.get(ref(), pick(RESERVED, plan.others + plan.at)) === undefined ? 'undefined' : 'defined',
         'symbol key': () => (Reflect.get(ref(), Symbol.iterator) === undefined ? 'undefined' : 'defined'),
         'JSON text': () => JSON.stringify(ref()),
         'string condition': () => gamesQuery().where(() => among(`${dotted(plan.path)} = 1`) as never),
@@ -1415,7 +1256,7 @@ oracleProperty<ReferenceHistory, readonly Entry[]>({
         statement:
             "For every field path and endpoint other than 'games': a plain object posing as a reference, the field tree itself, or a field name outside [a-z][a-z0-9_]* makes the helper throw TypeError; and(), or(), where(), orderBy(), serializePredicate(), and serializeOrder() throw TypeError for a string, a spread copy of a condition, a sort, null, or a condition or sort made for another endpoint, wherever it sits among valid conditions; reading a symbol or one of then, toJSON, toString, valueOf, constructor, prototype, __proto__ and hasOwnProperty from a field tree or reference yields undefined, and JSON.stringify writes either as {}.",
         authority:
-            'tests/expressions.test.ts "rejects forged references, strings, clones, and expression kind confusion", "rejects references and conditions from another endpoint", "does not turn a field tree into a thenable or allow injected field paths", "rejects control characters, empty wildcard strings, and scientific notation scalars" (JSON.stringify(games) is \'{}\'); src/expressions.ts createReference comment ("Field references must not become thenables or break JS serialization/introspection").',
+            'JSDoc of and/or/where/orderBy/createFields and src/expressions.ts createReference comment ("Field references must not become thenables or break JS serialization/introspection"; JSON.stringify(games) is \'{}\', foreign/forged/cloned references and expressions rejected).',
         limits: "Only frozen plain objects are forged; a forged object that shares the library's private registries is impossible from outside the module.",
     },
     histories: {
@@ -1431,11 +1272,7 @@ oracleProperty<ReferenceHistory, readonly Entry[]>({
         runs: 100,
         fixedSeeds: SEEDS,
         states: FORGERIES,
-        constructed: FORGERIES.map((forgery) => ({
-            name: forgery,
-            enters: [forgery],
-            build: (base: ReferenceHistory): ReferenceHistory => ({ ...base, forgery }),
-        })),
+        constructed: patchCases<ReferenceHistory>(FORGERIES.map((forgery) => [forgery, { forgery }])),
     },
     reached: (plan) => [plan.forgery],
     model: (plan): readonly Entry[] => [['outcome', FORGERY_OUTCOMES[plan.forgery]]],
@@ -1446,8 +1283,7 @@ oracleProperty<ReferenceHistory, readonly Entry[]>({
             'threw' in result ? result.threw : typeof result.returned === 'string' ? result.returned : 'accepted',
         )
     },
-    check: (_plan, observations, expected) =>
-        compareTrace('expressions/unforgeable-references', observations, expected),
+    check: traceCheck('expressions/unforgeable-references'),
     calibrations: [
         {
             name: 'foreign endpoint accepted',
@@ -1479,25 +1315,25 @@ type IdentityStep =
 type IdentityHistory = { readonly steps: readonly IdentityStep[] }
 
 const readName = fc.constantFrom(...READ_NAMES)
-const identityStep: fc.Arbitrary<IdentityStep> = fc.oneof(
-    {
-        weight: 4,
-        arbitrary: fc.record({
+const identityStep: fc.Arbitrary<IdentityStep> = weighted(
+    [
+        4,
+        fc.record({
             kind: fc.constant('read' as const),
             endpoint: fc.constantFrom(...IDENTITY_ENDPOINTS),
             path: fc.array(readName, { minLength: 1, maxLength: 8 }),
             newTree: fc.boolean(),
         }),
-    },
-    {
-        weight: 1,
-        arbitrary: fc.record({
+    ],
+    [
+        1,
+        fc.record({
             kind: fc.constant('flood' as const),
             endpoint: fc.constantFrom(...IDENTITY_ENDPOINTS),
             at: fc.array(readName, { maxLength: 2 }),
             count: fc.nat({ max: 300 }),
         }),
-    },
+    ],
 )
 const floodNames = (count: number): string[] => Array.from({ length: count }, (_, index) => `z${index}`)
 
@@ -1610,7 +1446,7 @@ oracleProperty<IdentityHistory, readonly Entry[]>({
         statement:
             'For every sequence of field reads on the field trees of games and platforms, createFields returns one root per endpoint, every read path writes its dotted name in a condition, and a read returns the very reference an earlier read of the same path on the same endpoint returned exactly when that earlier read cached it: a reference caches each new name read from it while it is fewer than 6 names deep and has cached fewer than 256 names, and a reference that was not cached caches nothing for later reads.',
         authority:
-            'tests/expressions.test.ts "reuses cached field references per endpoint while supporting deep uncached paths" (createFields(\'games\') is the same tree, games.cover.image_id is the same reference, a path deeper than the cache still serializes) and "does not turn a field tree into a thenable or allow injected field paths"; src/expressions.ts MAX_CACHED_DEPTH and MAX_CACHED_CHILDREN.',
+            'src/expressions.ts MAX_CACHED_DEPTH and MAX_CACHED_CHILDREN (createFields returns the same root per endpoint and reuses cached field references within depth/width bounds while supporting deep uncached paths).',
         limits: 'The bounds (6 names deep, 256 names per reference) are the current design; no document states them. Every cached reference lives as long as the module, so how many references a process may keep is an open question.',
     },
     histories: {
@@ -1669,8 +1505,7 @@ oracleProperty<IdentityHistory, readonly Entry[]>({
     reached: identityReach,
     model: expectedIdentity,
     driver: runIdentity,
-    check: (_plan, observations, expected) =>
-        compareTrace('expressions/field-reference-identity', observations, expected),
+    check: traceCheck('expressions/field-reference-identity'),
     calibrations: [
         {
             // A cache without a bound keeps the 257th name too.

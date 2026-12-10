@@ -25,15 +25,12 @@ object inherits one.
 
 The laws, for every dataset (custom records in replace or merge mode, built-in fixtures, aliases) and every query:
 the wildcard read of a table lists its records in first-seen id order, the last record with an id winning and records
-without a numeric id ignored (tests/emulator.test.ts "preserves first-seen ID order on duplicate overrides", "supports
-merge and replace modes"); a filter keeps exactly the records each predicate accepts, in table order (tests "evaluates
-all 14 predicates, empty list boundaries, and dotted relation filters"); a search keeps the records whose name, slug,
+without a numeric id ignored (JSDoc of IgdbEmulatorOptions.mode); a filter keeps exactly the records each predicate accepts, in table order (JSDoc of expression helpers); a search keeps the records whose name, slug,
 alternative name or alias contains the trimmed, lower-cased text, ranked exact, prefix, word start, substring, then id
-(tests "ranks search matches"); a sort orders by the record's key with missing keys last and ties in their prior order
-(tests "sorts stably with null/undefined last", "sorts records with large numeric relation arrays"); the page is the
-slice from `offset` (default 0) of `limit` (default 10) records (tests "defaults pagination to offset 0, limit 10"); and
-each row holds `id`, the requested fields, relations collapsed to ids unless a deeper path or `.*` expands them (tests
-"projects fields with implicit id, wildcards, relation expansion, and omitted undefined fields"); and every relation the
+(README "Searching and filtering"); a sort orders by the record's key with missing keys last and ties in their prior order
+(src/emulator.ts); the page is the
+slice from `offset` (default 0) of `limit` (default 10) records; and
+each row holds `id`, the requested fields, relations collapsed to ids unless a deeper path or `.*` expands them (src/schema.ts); and every relation the
 schema declares reaches its declared table, in projection and in where (src/schema.ts).
 
 How the oracle knows. A history is a dataset of plain records and one query. The driver runs it through the real
@@ -49,15 +46,15 @@ sorts by its least value ascending and its greatest descending, and the table in
 design, which no document decides; they are open questions for the maintainer.
 */
 import { readFileSync } from 'node:fs'
-import { isDeepStrictEqual } from 'node:util'
 
 import { oracleProperty, type Observation } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 
 import { createIgdbClient } from '../../src/client.ts'
-import { createIgdbEmulator, defaultEmulatorAliases, defaultEmulatorDataset } from '../../src/emulator.ts'
+import { rawEmulatorAliases, rawEmulatorDataset } from '../../src/emulator-fixtures.ts'
+import { createIgdbEmulator } from '../../src/emulator.ts'
 import * as helpers from '../../src/expressions.ts'
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
+import { errorClass, keepCheckpoints, replaceAt, SEEDS, traceCheck, weighted, type Entry } from './support.ts'
 
 // ---------------------------------------------------------------------------------------------------------------
 // The history grammar: tables of plain records, and one query.
@@ -262,21 +259,17 @@ const heldNumbers = (fieldPath: (typeof PATHS)[number]): readonly number[] => {
     const numbers = HELD[fieldPath].filter((value) => typeof value === 'number')
     return numbers.length > 0 ? numbers : NUMBERS
 }
-const valueAt = (fieldPath: (typeof PATHS)[number]) =>
-    fc.oneof({ weight: 3, arbitrary: fc.constantFrom(...HELD[fieldPath]) }, { weight: 1, arbitrary: scalar })
+const valueAt = (fieldPath: (typeof PATHS)[number]) => weighted([3, fc.constantFrom(...HELD[fieldPath])], [1, scalar])
 const listAt = (fieldPath: (typeof PATHS)[number], minLength: number) =>
-    fc.oneof(
-        { weight: 3, arbitrary: fc.array(fc.constantFrom(...HELD[fieldPath]), { minLength, maxLength: 3 }) },
-        { weight: 1, arbitrary: scalarList(minLength) },
+    weighted(
+        [3, fc.array(fc.constantFrom(...HELD[fieldPath]), { minLength, maxLength: 3 })],
+        [1, scalarList(minLength)],
     )
 // Text to match: the strings a path holds, in other cases, and pieces of them; never empty, which a wildcard refuses.
 const FRAGMENTS = ['nova', 'NOVA', 'Nova', 'super', 'a', 'A', 'pc', 'PC', 'Embedded', 'emb', 'c1', 'co', 'op', 'II']
 const textAt = (fieldPath: (typeof PATHS)[number]) => {
     const held = HELD[fieldPath].filter((value): value is string => typeof value === 'string' && value !== '')
-    return fc.oneof(
-        { weight: 2, arbitrary: fc.constantFrom(...(held.length > 0 ? held : FRAGMENTS)) },
-        { weight: 2, arbitrary: fc.constantFrom(...FRAGMENTS) },
-    )
+    return weighted([2, fc.constantFrom(...(held.length > 0 ? held : FRAGMENTS))], [2, fc.constantFrom(...FRAGMENTS)])
 }
 const scalarList = (minLength: number) =>
     fc.oneof(
@@ -535,6 +528,7 @@ const own = (row: Row, field: string): unknown => (Object.hasOwn(row, field) ? r
 function tablesFrom(sources: readonly Readonly<Record<string, unknown>>[]): Tables {
     const tables = new Map<string, Map<number, Row>>()
     for (const source of sources) {
+        if (source === undefined || source === null || typeof source !== 'object') continue
         for (const [name, records] of Object.entries(source)) {
             if (!Array.isArray(records)) continue
             const byId = tables.get(name) ?? new Map<number, Row>()
@@ -548,11 +542,12 @@ function tablesFrom(sources: readonly Readonly<Record<string, unknown>>[]): Tabl
     return tables
 }
 const loadTables = (history: EmulatorHistory): Tables =>
-    tablesFrom(history.mode === 'merge' ? [defaultEmulatorDataset, inputData(history)] : [inputData(history)])
+    tablesFrom(history.mode === 'merge' ? [rawEmulatorDataset, inputData(history)] : [inputData(history)])
 
 function loadAliases(history: EmulatorHistory): ReadonlyMap<number, readonly string[]> {
     const byId = new Map<number, string[]>()
     const load = (source: Readonly<Record<string, unknown>>): void => {
+        if (source === undefined || source === null || typeof source !== 'object') return
         for (const [key, list] of Object.entries(source)) {
             const id = Number(key)
             if (!Number.isSafeInteger(id) || !Array.isArray(list)) continue
@@ -563,7 +558,7 @@ function loadAliases(history: EmulatorHistory): ReadonlyMap<number, readonly str
             ])
         }
     }
-    if (history.mode === 'merge') load(defaultEmulatorAliases)
+    if (history.mode === 'merge') load(rawEmulatorAliases)
     load(inputAliases(history))
     return byId
 }
@@ -1025,15 +1020,6 @@ const runOrder = runWith(new Set(['order']))
 const runPage = runWith(new Set(['page']))
 const runCount = runWith(new Set(['count']))
 
-const keep =
-    (law: string, checkpoints: readonly string[]) =>
-    (_plan: EmulatorHistory, observations: ReadonlyArray<Observation>, expected: readonly Entry[]) =>
-        compareTrace(
-            law,
-            observations.filter((entry) => checkpoints.includes(entry.checkpoint)),
-            expected.filter(([checkpoint]) => checkpoints.includes(checkpoint)),
-        )
-
 // ---------------------------------------------------------------------------------------------------------------
 // A fixed dataset for the constructed histories: every value is one the grammar generates.
 
@@ -1129,7 +1115,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
         statement:
             "For every dataset and mode, query(endpoint).fields('*') lists the endpoint's table: in 'replace' mode the given records, in 'merge' mode the built-in fixtures followed by the given records, each id once at the position where it first appeared, holding the last record given for it, with entries that are not records with a numeric id ignored and a table that is not a list treated as absent; each row is { id, ...every own field }, with relations collapsed to ids.",
         authority:
-            'tests/emulator.test.ts "preserves first-seen ID order on duplicate overrides", "supports merge and replace modes without leaking external mutations", "projects fields with implicit id, wildcards..."; JSDoc of IgdbEmulatorOptions.mode ("merges/overrides records by `id`"; "uses only `data`").',
+            'JSDoc of IgdbEmulatorOptions.mode ("merges/overrides records by `id`"; "uses only `data`") and defaultEmulatorDataset/defaultEmulatorAliases.',
         limits: 'Ignoring entries without a numeric id and tables that are not lists is the current design; no document decides it.',
     },
     histories: {
@@ -1179,7 +1165,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
     },
     model: emulatorModel,
     driver: runTable,
-    check: keep('emulator/dataset', ['table']),
+    check: keepCheckpoints('emulator/dataset', ['table']),
     calibrations: [
         {
             name: 'duplicate moved to its last position',
@@ -1242,7 +1228,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
         statement:
             "For every dataset and condition, query(endpoint).where(condition) returns, in table order, exactly the records the condition accepts, where a path's values are what it reaches through the record's own fields and its relations (an embedded object as it is, a number as the id of a record in the related table, a list as its items): eq/inArray/arrayOverlaps accept when some value is listed (a record compared with a number counts as its id), arrayContains when every listed value is among the values, arrayEquals when the values, as a set, are exactly the listed ones, arrayNotContains when the field holds something (an empty list does, a missing or null field not) and some listed value is not among its values, arrayNotOverlaps when the field holds something and none of its values is listed, ieq/startsWith/endsWith/contains when some string value equals, starts with, ends with or contains the text (ieq, and the others with caseSensitive: false, after lower-casing both), gt/gte/lt/lte when some numeric value compares, ne and notInArray when there is at least one value and none is null or listed, isNull when every value reached is null (or there is none), isNotNull when some value is not null, an empty inArray never and an empty notInArray always, and and/or combine. A record parsed from JSON with a `__proto__` key holds no field through it.",
         authority:
-            'tests/emulator.test.ts "evaluates all 14 predicates, empty list boundaries, and dotted relation filters", "evaluates string match helpers and array set/negation operators", "distinguishes empty arrays from missing/null fields for negated array operators"; JSDoc of inArray/notInArray/arrayContains/arrayOverlaps/arrayEquals/arrayNotContains/arrayNotOverlaps and the string matchers in src/expressions.ts; src/schema.ts for which table each relation names; maintainer decisions C5 and C6 (2026-12-08: a JSON __proto__ key and inherited names are no fields).',
+            'JSDoc of inArray/notInArray/arrayContains/arrayOverlaps/arrayEquals/arrayNotContains/arrayNotOverlaps and the string matchers in src/expressions.ts; src/schema.ts for which table each relation names; maintainer decisions C5 and C6 (2026-12-08: a JSON __proto__ key and inherited names are no fields).',
         limits: 'What a missing field satisfies (rejected by ne and notInArray, accepted by isNull), that an empty list is not null, and the inference of a table from a field name are the current design: open questions.',
     },
     histories: {
@@ -1521,7 +1507,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
     },
     model: emulatorModel,
     driver: runOrder,
-    check: keep('emulator/filter', ['order']),
+    check: keepCheckpoints('emulator/filter', ['order']),
     calibrations: [
         {
             name: 'missing field accepted by ne',
@@ -1572,7 +1558,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
         statement:
             "For every dataset, alias list and search text on a searchable endpoint, query(endpoint).search(text) (with any filter) returns the records whose name, slug, alternative_name or alias contains the trimmed, lower-cased text, ranked by their best name: equal to the text, then starting with it, then containing it right after whitespace or one of - _ : / . ,, then containing it anywhere, ties by ascending id; a blank text returns nothing; aliases are the built-in ones in 'merge' mode plus the given ones, keyed by integer id.",
         authority:
-            'tests/emulator.test.ts "ranks search matches by exact, prefix, word boundary, substring, then id, and supports aliases"; JSDoc of IgdbEmulatorOptions.aliases ("Merged with built-in aliases in \'merge\' mode").',
+            'README "Searching"; JSDoc of IgdbEmulatorOptions.aliases ("Merged with built-in aliases in \'merge\' mode").',
         limits: 'The separator characters and that a blank text matches nothing are the current design.',
     },
     histories: {
@@ -1697,7 +1683,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
     },
     model: emulatorModel,
     driver: runOrder,
-    check: keep('emulator/search', ['order']),
+    check: keepCheckpoints('emulator/search', ['order']),
     calibrations: [
         {
             name: 'word start ranked before exact',
@@ -1748,18 +1734,13 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
         statement:
             'For every dataset and sort, query(endpoint).orderBy(asc|desc(path)) (with any filter) orders the records by their key at the path, numbers numerically, booleans false before true, strings by UTF-16 code units and keys of different types as strings, reversed for desc; a list of numbers is keyed by its least value ascending and its greatest descending, other lists by their first scalar; records without a key (no value, null, non-finite numbers or objects only) come last in both directions; and records with equal keys keep their table order. A sort together with a search is refused: the query rejects with TypeError.',
         authority:
-            'tests/emulator.test.ts "sorts stably with null/undefined last and defaults pagination to offset 0, limit 10", "sorts records with large numeric relation arrays iteratively without stack overflow" (least date ascending, greatest descending); src/emulator.ts ("IGDB does not allow combining search() with orderBy()", the IGDB parity change of #43).',
+            'src/emulator.ts (sorting with missing/null keys last, least numeric list value ascending and greatest descending, iterative compare without stack overflow, and combining search() with orderBy() rejected); README "Filters, sorting, and execution".',
         limits: 'Keys of different types compare as strings: the current design, and an open question. As strings they are a total order only for some values, so the generated mixed keys are single digits, letters and booleans, whose string order is total. Ignoring non-finite numbers is the current design.',
     },
     histories: {
-        arbitrary: fc.oneof(
-            {
-                weight: 100,
-                arbitrary: historyOf(
-                    queryOf({ where: optional(tree), search: optional(searchText), sort: sortChoice }),
-                ),
-            },
-            { weight: 1, arbitrary: fc.constant(LARGE_NUMERIC_LIST_HISTORY) },
+        arbitrary: weighted(
+            [100, historyOf(queryOf({ where: optional(tree), search: optional(searchText), sort: sortChoice }))],
+            [1, fc.constant(LARGE_NUMERIC_LIST_HISTORY)],
         ),
         runs: 100,
         fixedSeeds: SEEDS,
@@ -1891,7 +1872,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
     },
     model: emulatorModel,
     driver: runOrder,
-    check: keep('emulator/sort', ['order']),
+    check: keepCheckpoints('emulator/sort', ['order']),
     calibrations: [
         {
             name: 'search ranked, then sorted',
@@ -1932,7 +1913,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
         statement:
             'For every dataset and query, the page holds the matching records in their order from position offset (default 0), at most limit of them (default 10), and nothing when offset is past the last match.',
         authority:
-            'tests/emulator.test.ts "sorts stably with null/undefined last and defaults pagination to offset 0, limit 10", "handles lazy where pagination and deep offsets".',
+            'JSDoc of limit and offset in src/query.ts; src/emulator.ts (default pagination offset 0, limit 10).',
         limits: 'Limits above 500 cannot be expressed through the query builder.',
     },
     histories: {
@@ -1969,7 +1950,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
     ],
     model: emulatorModel,
     driver: runPage,
-    check: keep('emulator/pagination', ['page ids']),
+    check: keepCheckpoints('emulator/pagination', ['page ids']),
     calibrations: [
         {
             name: 'offset counted from one',
@@ -1997,6 +1978,13 @@ const PROJECTION_STATES = [
     'excluded id',
     'excluded nested field',
 ] as const
+const corruptPageRows = (name: string, constructed: string, update: (row: Row, index: number) => Row) => ({
+    name,
+    law: 'emulator/projection',
+    history: { constructed },
+    corrupt: (trace: ReadonlyArray<Observation>) => replaceAt(trace, 'page rows', (value) => rowsOf(value).map(update)),
+})
+
 oracleProperty<EmulatorHistory, readonly Entry[]>({
     id: 'emulator/projection',
     owns: ['src/emulator.ts', 'src/emulator-bridge.ts'],
@@ -2004,7 +1992,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
         statement:
             "For every dataset and query, each row of the page is { id, ...requested fields } built from the record's own fields: a field that the record does not hold is absent; a relation (an embedded record with a numeric id, or a list of them) is collapsed to its id (or ids) unless a deeper path or `.*` expands it; an expanded relation is the related record (embedded, or found by id in the related table) projected the same way, a list keeps only the items it can resolve, and a relation it cannot resolve is absent; a field holding null is absent like a missing one; `*` requests every own field except a JSON `__proto__` key; and exclude(paths) then removes each path from the row: a top-level field (`id` too), or a field inside an expanded relation or embedded record (inside each item of a list), while a path through a collapsed id or a plain value removes nothing.",
         authority:
-            'tests/emulator.test.ts "projects fields with implicit id, wildcards, relation expansion, and omitted undefined fields", "runs queries without credentials" (cover.image_id expanded), "omits top-level, nested, and id fields specified in exclude()", "distinguishes empty arrays from missing/null fields ... and omits null in projection"; src/schema.ts for which table each relation names; maintainer decisions C5 and C6 (2026-12-08: `*` ignores a JSON __proto__ key; inherited names are no fields).',
+            'JSDoc of fields and exclude in src/query.ts; src/schema.ts for which table each relation names; src/emulator.ts (relation projection and omitting undefined/null values); maintainer decisions C5 and C6 (2026-12-08: `*` ignores a JSON __proto__ key; inherited names are no fields).',
         limits: 'Which paths exclude() can name is the rule of query/invalid-arguments.',
     },
     histories: {
@@ -2163,64 +2151,23 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
     },
     model: emulatorModel,
     driver: runPage,
-    check: keep('emulator/projection', ['page rows']),
+    check: keepCheckpoints('emulator/projection', ['page rows']),
     calibrations: [
-        {
-            name: 'dangling platform kept',
-            law: 'emulator/projection',
-            history: { constructed: 'dangling id' },
-            corrupt: (trace) =>
-                replaceAt(trace, 'page rows', (value) =>
-                    rowsOf(value).map((row) =>
-                        row.id === 3 ? { ...row, platforms: [{ id: 999 }, { id: 48, name: 'Embedded PS4' }] } : row,
-                    ),
-                ),
-        },
-        {
-            name: 'embedded relation not collapsed',
-            law: 'emulator/projection',
-            history: { constructed: 'collapsed relation' },
-            corrupt: (trace) =>
-                replaceAt(trace, 'page rows', (value) =>
-                    rowsOf(value).map((row) => (row.id === 3 ? { ...row, cover: { id: 11, image_id: 'emb1' } } : row)),
-                ),
-        },
-        {
-            name: 'null field kept',
-            law: 'emulator/projection',
-            history: { constructed: 'null field' },
-            corrupt: (trace) =>
-                replaceAt(trace, 'page rows', (value) =>
-                    rowsOf(value).map((row) => (row.id === 5 ? { ...row, rating: null } : row)),
-                ),
-        },
-        {
-            name: 'JSON __proto__ key listed',
-            law: 'emulator/projection',
-            history: { constructed: 'JSON __proto__ key' },
-            corrupt: (trace) =>
-                replaceAt(trace, 'page rows', (value) =>
-                    rowsOf(value).map((row) => (row.id === 8 ? { ...row, rating: 90 } : row)),
-                ),
-        },
-        {
-            name: 'excluded id kept',
-            law: 'emulator/projection',
-            history: { constructed: 'excluded id' },
-            corrupt: (trace) =>
-                replaceAt(trace, 'page rows', (value) =>
-                    rowsOf(value).map((row, index) => ({ id: index + 1, ...row })),
-                ),
-        },
-        {
-            name: 'inherited constructor projected',
-            law: 'emulator/projection',
-            history: { constructed: 'inherited name' },
-            corrupt: (trace) =>
-                replaceAt(trace, 'page rows', (value) =>
-                    rowsOf(value).map((row) => ({ ...row, constructor: 'Object' })),
-                ),
-        },
+        corruptPageRows('dangling platform kept', 'dangling id', (row) =>
+            row.id === 3 ? { ...row, platforms: [{ id: 999 }, { id: 48, name: 'Embedded PS4' }] } : row,
+        ),
+        corruptPageRows('embedded relation not collapsed', 'collapsed relation', (row) =>
+            row.id === 3 ? { ...row, cover: { id: 11, image_id: 'emb1' } } : row,
+        ),
+        corruptPageRows('null field kept', 'null field', (row) => (row.id === 5 ? { ...row, rating: null } : row)),
+        corruptPageRows('JSON __proto__ key listed', 'JSON __proto__ key', (row) =>
+            row.id === 8 ? { ...row, rating: 90 } : row,
+        ),
+        corruptPageRows('excluded id kept', 'excluded id', (row, index) => ({ id: index + 1, ...row })),
+        corruptPageRows('inherited constructor projected', 'inherited name', (row) => ({
+            ...row,
+            constructor: 'Object',
+        })),
     ],
 })
 
@@ -2234,8 +2181,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
     law: {
         statement:
             'For every dataset and query, query(endpoint).count() resolves to the number of records that its filter and search match, whatever its fields, sort, limit and offset: 0 when the table is absent; a sort does not take part, so a count beside a search and a sort is not refused.',
-        authority:
-            'tests/emulator.test.ts "evaluates count() against filtered and searched records ignoring limit/offset"; JSDoc of IgdbQuery.count ("Uses only the configured where and search clauses").',
+        authority: 'JSDoc of IgdbQuery.count ("Uses only the configured where and search clauses").',
         limits: 'Counting the search endpoint is refused by the query builder (query/count).',
     },
     histories: {
@@ -2267,7 +2213,7 @@ oracleProperty<EmulatorHistory, readonly Entry[]>({
     ],
     model: emulatorModel,
     driver: runCount,
-    check: keep('emulator/count', ['count']),
+    check: keepCheckpoints('emulator/count', ['count']),
     calibrations: [
         {
             name: 'page counted',
@@ -2398,7 +2344,7 @@ oracleProperty<RelationWorld, readonly Entry[]>({
         statement:
             'For every relation that src/schema.ts declares on an endpoint (`field?: number | Entity` or `number[] | Entity[]`) and every dataset, a path through that field reaches the records of the table that EndpointMap names for Entity (an id through that table, an embedded record as it is, and either one as an Entity whose own declared relations lead on), whichever other tables exist; in projection and in where alike.',
         authority:
-            'src/schema.ts, generated from the official igdbapi.proto ("Relations are IDs unless explicitly expanded"); tests/emulator.test.ts "projects fields with ... relation expansion" and "evaluates ... dotted relation filters".',
+            'src/schema.ts, generated from the official igdbapi.proto ("Relations are IDs unless explicitly expanded"); src/relations.ts.',
         limits: 'Which table a field names on an endpoint whose schema does not declare it (a custom field) is undecided; these histories hold declared relations only.',
     },
     histories: {
@@ -2429,7 +2375,7 @@ oracleProperty<RelationWorld, readonly Entry[]>({
     ],
     model: relationsModel,
     driver: runRelations,
-    check: (_world, observations, expected) => compareTrace('emulator/relations', observations, expected),
+    check: traceCheck('emulator/relations'),
     calibrations: [
         {
             name: "a company's websites read from the games' websites table",
@@ -2447,124 +2393,6 @@ oracleProperty<RelationWorld, readonly Entry[]>({
             law: 'emulator/relations',
             history: { constructed: 'embedded records through absent tables' },
             corrupt: (trace) => replaceAt(trace, 'event_logos.event matches event.event_logo.mark', () => []),
-        },
-    ],
-})
-
-// ---------------------------------------------------------------------------------------------------------------
-// The built-in fixtures cannot be changed.
-
-type FixtureTarget = 'dataset' | 'table' | 'record' | 'list in a record' | 'aliases' | 'alias list'
-type FixtureAttempt = {
-    readonly target: FixtureTarget
-    readonly index: number
-    readonly change: 'set' | 'delete' | 'add'
-}
-const FIXTURES_BEFORE = structuredClone({ dataset: defaultEmulatorDataset, aliases: defaultEmulatorAliases })
-const FIXTURE_TARGETS = ['dataset', 'table', 'record', 'list in a record', 'aliases', 'alias list'] as const
-const fixtureAttempt: fc.Arbitrary<FixtureAttempt> = fc.record({
-    target: fc.constantFrom(...FIXTURE_TARGETS),
-    index: fc.nat({ max: 40 }),
-    change: fc.constantFrom('set' as const, 'delete' as const, 'add' as const),
-})
-const pickFrom = <T>(items: readonly T[], index: number): T => items[index % items.length]!
-const nonEmpty = (value: unknown): value is readonly unknown[] => Array.isArray(value) && value.length > 0
-function fixtureTarget(attempt: FixtureAttempt): object {
-    const tables = Object.values(defaultEmulatorDataset as unknown as Readonly<Record<string, readonly Row[]>>)
-    switch (attempt.target) {
-        case 'dataset':
-            return defaultEmulatorDataset
-        case 'table':
-            return pickFrom(tables, attempt.index)
-        case 'record':
-            return pickFrom(pickFrom(tables, attempt.index), attempt.index)
-        case 'list in a record':
-            return pickFrom(
-                tables.flat().flatMap((row) => Object.values(row).filter(nonEmpty)),
-                attempt.index,
-            )
-        case 'aliases':
-            return defaultEmulatorAliases
-        default:
-            return pickFrom(Object.values(defaultEmulatorAliases).filter(nonEmpty), attempt.index)
-    }
-}
-// Each change goes through Reflect, which reports whether it took effect instead of throwing.
-function tryChange(target: object, change: FixtureAttempt['change']): boolean {
-    const key = Object.keys(target)[0]!
-    if (change === 'set') return Reflect.set(target, key, 'changed')
-    if (change === 'delete') return Reflect.deleteProperty(target, key)
-    return Reflect.set(target, Array.isArray(target) ? String(target.length) : 'added', 'added')
-}
-const FIXTURE_STATES = ['nested record', 'list in a record', 'alias list'] as const
-oracleProperty<readonly FixtureAttempt[], readonly Entry[]>({
-    id: 'emulator/fixtures-frozen',
-    owns: ['src/emulator.ts'],
-    law: {
-        statement:
-            "For every attempt to set, delete or add a field of defaultEmulatorDataset, one of its tables, a record in one, a list inside such a record, defaultEmulatorAliases, or one of its alias lists, the attempt is refused and the built-in fixtures stay as they were, so every 'merge' mode emulator reads the same fixtures.",
-        authority:
-            'tests/emulator.test.ts "ships 15 built-in titles with valid covers and missing-cover fixtures" (Object.isFrozen(defaultEmulatorDataset), Object.isFrozen(defaultEmulatorAliases)); the Readonly types of both exports in src/emulator.ts.',
-        limits: 'That the tables, records and lists inside are frozen too, not only the two exports, is the current design.',
-    },
-    histories: {
-        arbitrary: fc.array(fixtureAttempt, { minLength: 1, maxLength: 4 }),
-        runs: 40,
-        fixedSeeds: SEEDS,
-        states: FIXTURE_STATES,
-        constructed: [
-            {
-                name: 'nested record',
-                enters: ['nested record'],
-                build: () => [{ target: 'record', index: 3, change: 'set' }],
-            },
-            {
-                name: 'list in a record',
-                enters: ['list in a record'],
-                build: () => [{ target: 'list in a record', index: 1, change: 'add' }],
-            },
-            {
-                name: 'alias list',
-                enters: ['alias list'],
-                build: () => [{ target: 'alias list', index: 0, change: 'delete' }],
-            },
-        ],
-    },
-    reached: (history) => [
-        ...(history.some((attempt) => attempt.target === 'record') ? ['nested record'] : []),
-        ...(history.some((attempt) => attempt.target === 'list in a record') ? ['list in a record'] : []),
-        ...(history.some((attempt) => attempt.target === 'alias list') ? ['alias list'] : []),
-    ],
-    model: (history) => [
-        ...history.map((_, index): Entry => [`attempt ${index}`, 'refused']),
-        ['fixtures', 'unchanged'],
-    ],
-    driver: (history, observe) => {
-        for (const [index, attempt] of history.entries()) {
-            // A fixture that is missing or not an object is observed as the error the attempt meets.
-            let outcome: unknown
-            try {
-                outcome = tryChange(fixtureTarget(attempt), attempt.change) ? 'changed' : 'refused'
-            } catch (error) {
-                outcome = { threw: errorClass(error) }
-            }
-            observe(`attempt ${index}`, outcome)
-        }
-        const now = { dataset: defaultEmulatorDataset, aliases: defaultEmulatorAliases }
-        observe('fixtures', isDeepStrictEqual(now, FIXTURES_BEFORE) ? 'unchanged' : 'changed')
-    },
-    check: (_history, observations, expected) => compareTrace('emulator/fixtures-frozen', observations, expected),
-    calibrations: [
-        {
-            name: 'a nested record changed',
-            law: 'emulator/fixtures-frozen',
-            history: { constructed: 'nested record' },
-            corrupt: (trace) =>
-                replaceAt(
-                    replaceAt(trace, 'attempt 0', () => 'changed'),
-                    'fixtures',
-                    () => 'changed',
-                ),
         },
     ],
 })

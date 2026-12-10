@@ -18,7 +18,7 @@ IgdbError INVALID_RESPONSE, a status other than 2xx is the client's IgdbError HT
 account that is no Data Partner), and a signal aborted before the call is an IgdbError ABORTED. get() rejects with a
 TypeError for search or a name that is no IGDB endpoint, and both reject with a TypeError on an emulator client; none of
 these send a request (IGDB API docs "Data Dumps"; JSDoc of createIgdbDumps, list and get; README "Data Dumps";
-tests/dumps.test.ts; maintainer decision C6: inherited properties are not read).
+maintainer decision C6: inherited properties are not read).
 
 How the oracle knows. Every field value is named in the histories with the verdict of its rule, so the model reads
 verdicts and never parses. A fetch stand-in answers each call with the status and body of the history, either over the
@@ -26,18 +26,37 @@ wire (Response.json) or handed over by json() as built, which can carry inherite
 
 Limits. Which error a call rejects with when several are owed, and the messages, are outside the law (maintainer
 decision B6). The field rules beyond the docs (a file name with ".." anywhere, a blank string) are read from the current
-design. How the client joins its base URL, retries and times out is the transport's law (transport.oracle.test.ts).
+design. How the client joins its base URL, retries and times out is the transport law (the transport oracles).
 createIgdbClient() attaches its internals under a global symbol, so that copies of the package bundled apart share
 clients; a value that carries an object under that symbol, forged or not, is outside the law.
 */
-import { oracleProperty, type Observation } from '@tanstack/oracles'
+import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 
 import { createIgdbDumps } from '../../src/dumps.ts'
-import { createIgdbEmulator } from '../../src/emulator.ts'
 import { endpoints } from '../../src/endpoints.ts'
-import { createIgdbClient, IgdbError, type IgdbClient } from '../../src/index.ts'
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
+import { type IgdbClient } from '../../src/index.ts'
+import {
+    createTestClient,
+    describeIgdbError,
+    Handed,
+    igdbFailure,
+    TEST_AUTH,
+    TEST_BASE,
+    type ClientKind,
+} from './client-support.ts'
+import {
+    errorClass,
+    oneOfChoices,
+    ownCopy,
+    replaceAt,
+    SEEDS,
+    settledTraceCheck,
+    urlOf,
+    weighted,
+    type Entry,
+    type Observe,
+} from './support.ts'
 
 // ---------------------------------------------------------------------------------------------------------------
 // Field values, named, with the verdict of their field's rule.
@@ -116,11 +135,11 @@ type Field = { readonly own: string } | { readonly inherited: string } | 'missin
 type Item = Readonly<Partial<Record<FieldName, Field>>>
 function fieldOf(name: FieldName): fc.Arbitrary<Field> {
     const optional = OPTIONAL.has(name)
-    return fc.oneof(
-        { weight: optional ? 6 : 24, arbitrary: fc.record({ own: fc.constantFrom(...labelsOf(name, true)) }) },
-        { weight: 1, arbitrary: fc.record({ own: fc.constantFrom(...labelsOf(name, false)) }) },
-        { weight: optional ? 6 : 1, arbitrary: fc.constant<Field>('missing') },
-        { weight: optional ? 3 : 1, arbitrary: fc.record({ inherited: fc.constantFrom(...labelsOf(name)) }) },
+    return weighted(
+        [optional ? 6 : 24, fc.record({ own: fc.constantFrom(...labelsOf(name, true)) })],
+        [1, fc.record({ own: fc.constantFrom(...labelsOf(name, false)) })],
+        [optional ? 6 : 1, fc.constant<Field>('missing')],
+        [optional ? 3 : 1, fc.record({ inherited: fc.constantFrom(...labelsOf(name)) })],
     )
 }
 const itemOf = (names: readonly FieldName[]): fc.Arbitrary<Item> =>
@@ -141,24 +160,15 @@ const ODD: Readonly<Record<Odd, () => unknown>> = {
 type Body = { readonly records: readonly Item[] } | { readonly record: Item } | { readonly odd: Odd }
 const bodyOf = (call: 'list' | 'get'): fc.Arbitrary<Body> => {
     const names = call === 'list' ? SUMMARY_FIELDS : DETAIL_FIELDS
-    const records = fc.record({ records: fc.array(itemOf(names), { maxLength: 3 }) })
-    const record = fc.record({ record: itemOf(names) })
-    return fc.oneof(
-        { weight: 16, arbitrary: call === 'list' ? records : record },
-        { weight: 1, arbitrary: call === 'list' ? record : records },
-        { weight: 2, arbitrary: fc.record({ odd: fc.constantFrom(...(Object.keys(ODD) as Odd[])) }) },
+    const records: fc.Arbitrary<Body> = fc.record({ records: fc.array(itemOf(names), { maxLength: 3 }) })
+    const record: fc.Arbitrary<Body> = fc.record({ record: itemOf(names) })
+    return weighted(
+        [16, call === 'list' ? records : record],
+        [1, call === 'list' ? record : records],
+        [2, fc.record({ odd: fc.constantFrom(...(Object.keys(ODD) as Odd[])) })],
     )
 }
 
-type ClientKind =
-    | 'api'
-    | 'proxy'
-    | 'emulator'
-    | 'null'
-    | 'plain object'
-    | 'forged internals'
-    | 'forged null internals'
-    | 'a function'
 type Delivery = 'wire' | 'handed'
 type Signal = 'none' | 'live' | 'aborted'
 type Status = 200 | 403 | 404
@@ -173,12 +183,12 @@ type Call = {
 type DumpsHistory = { readonly client: ClientKind; readonly calls: readonly Call[] }
 
 const DUMP_ENDPOINTS = endpoints.filter((endpoint) => endpoint !== 'search')
-const endpointArbitrary: fc.Arbitrary<string | number | null> = fc.oneof(
-    { weight: 6, arbitrary: fc.constantFrom<string | number | null>('games', 'platforms', 'covers') },
-    { weight: 4, arbitrary: fc.constantFrom<string | number | null>(...DUMP_ENDPOINTS) },
-    {
-        weight: 2,
-        arbitrary: fc.constantFrom<string | number | null>(
+const endpointArbitrary: fc.Arbitrary<string | number | null> = weighted(
+    [6, fc.constantFrom<string | number | null>('games', 'platforms', 'covers')],
+    [4, fc.constantFrom<string | number | null>(...DUMP_ENDPOINTS)],
+    [
+        2,
+        fc.constantFrom<string | number | null>(
             'search',
             'not_an_endpoint',
             'Games',
@@ -188,30 +198,24 @@ const endpointArbitrary: fc.Arbitrary<string | number | null> = fc.oneof(
             5,
             null,
         ),
-    },
+    ],
 )
 const callOf = (call: 'list' | 'get'): fc.Arbitrary<Call> =>
     fc.record({
         call: fc.constant(call),
         endpoint: call === 'get' ? endpointArbitrary : fc.constant(null),
-        signal: fc.oneof(
-            { weight: 8, arbitrary: fc.constant<Signal>('none') },
-            { weight: 1, arbitrary: fc.constantFrom<Signal>('live', 'aborted') },
-        ),
-        status: fc.oneof(
-            { weight: 8, arbitrary: fc.constant<Status>(200) },
-            { weight: 1, arbitrary: fc.constantFrom<Status>(403, 404) },
-        ),
+        signal: weighted([8, fc.constant<Signal>('none')], [1, fc.constantFrom<Signal>('live', 'aborted')]),
+        status: weighted([8, fc.constant<Status>(200)], [1, fc.constantFrom<Status>(403, 404)]),
         delivery: fc.constantFrom<Delivery>('handed', 'wire'),
         body: bodyOf(call),
     })
 const dumpsHistory: fc.Arbitrary<DumpsHistory> = fc.record({
-    client: fc.oneof(
-        { weight: 12, arbitrary: fc.constant<ClientKind>('api') },
-        { weight: 3, arbitrary: fc.constant<ClientKind>('proxy') },
-        {
-            weight: 1,
-            arbitrary: fc.constantFrom<ClientKind>(
+    client: weighted(
+        [12, fc.constant<ClientKind>('api')],
+        [3, fc.constant<ClientKind>('proxy')],
+        [
+            1,
+            fc.constantFrom<ClientKind>(
                 'emulator',
                 'null',
                 'plain object',
@@ -219,7 +223,7 @@ const dumpsHistory: fc.Arbitrary<DumpsHistory> = fc.record({
                 'forged null internals',
                 'a function',
             ),
-        },
+        ],
     ),
     calls: fc.array(fc.oneof(callOf('get'), callOf('list')), { minLength: 1, maxLength: 2 }),
 })
@@ -227,9 +231,7 @@ const dumpsHistory: fc.Arbitrary<DumpsHistory> = fc.record({
 // ---------------------------------------------------------------------------------------------------------------
 // The model.
 
-const BASE = { api: 'https://api.igdb.com/v4/', proxy: 'https://proxy.example/igdb/v4/' } as const
-const AUTH = { authorization: 'Bearer token', clientId: 'id' }
-const failure = (code: string, status?: number) => ({ class: 'IgdbError', code, phase: 'request', status })
+const BASE = { api: TEST_BASE, proxy: 'https://proxy.example/igdb/v4/' } as const
 
 // The value the code receives: a field over the wire is its own JSON value; an inherited field does not cross it,
 // and neither does an undefined one.
@@ -255,18 +257,18 @@ const ownData = (record: Received): Record<string, unknown> =>
 function answerOf(call: Call): unknown {
     const names = call.call === 'list' ? SUMMARY_FIELDS : DETAIL_FIELDS
     const body = call.body
-    if ('odd' in body) return { rejected: failure('INVALID_RESPONSE') }
+    if ('odd' in body) return { rejected: igdbFailure('INVALID_RESPONSE') }
     if (call.call === 'list' && 'records' in body) {
         const records = body.records.map((item) => received(item, call.delivery))
         return records.every((record) => passes(record, names))
             ? { resolved: records.map(ownData) }
-            : { rejected: failure('INVALID_RESPONSE') }
+            : { rejected: igdbFailure('INVALID_RESPONSE') }
     }
     if (call.call === 'get' && 'record' in body) {
         const record = received(body.record, call.delivery)
-        return passes(record, names) ? { resolved: ownData(record) } : { rejected: failure('INVALID_RESPONSE') }
+        return passes(record, names) ? { resolved: ownData(record) } : { rejected: igdbFailure('INVALID_RESPONSE') }
     }
-    return { rejected: failure('INVALID_RESPONSE') }
+    return { rejected: igdbFailure('INVALID_RESPONSE') }
 }
 
 const isDumpEndpoint = (endpoint: unknown): boolean =>
@@ -282,24 +284,18 @@ function dumpsModel(history: DumpsHistory): readonly Entry[] {
             const faults: unknown[] = []
             if (call.call === 'get' && !isDumpEndpoint(call.endpoint)) faults.push({ class: 'TypeError' })
             if (history.client === 'emulator') faults.push({ class: 'TypeError' })
-            if (call.signal === 'aborted') faults.push(failure('ABORTED'))
-            const unique = [...new Map(faults.map((fault) => [JSON.stringify(fault), fault])).values()]
-            if (unique.length > 0)
+            if (call.signal === 'aborted') faults.push(igdbFailure('ABORTED'))
+            if (faults.length > 0)
                 return [
                     [`requests ${index}`, []],
-                    [
-                        `answer ${index}`,
-                        unique.length === 1
-                            ? { rejected: unique[0] }
-                            : { oneOf: unique.map((rejected) => ({ rejected })) },
-                    ],
+                    [`answer ${index}`, oneOfChoices(faults.map((rejected) => ({ rejected })))],
                 ]
             const path = call.call === 'list' ? 'dumps' : `dumps/${String(call.endpoint)}`
             return [
-                [`requests ${index}`, [{ method: 'GET', url: `${base}${path}`, ...AUTH }]],
+                [`requests ${index}`, [{ method: 'GET', url: `${base}${path}`, ...TEST_AUTH }]],
                 [
                     `answer ${index}`,
-                    call.status === 200 ? answerOf(call) : { rejected: failure('HTTP_ERROR', call.status) },
+                    call.status === 200 ? answerOf(call) : { rejected: igdbFailure('HTTP_ERROR', call.status) },
                 ],
             ]
         }),
@@ -309,17 +305,6 @@ function dumpsModel(history: DumpsHistory): readonly Entry[] {
 // ---------------------------------------------------------------------------------------------------------------
 // The driver.
 
-// A Response whose json() hands the built value over as it is, as a custom fetch may.
-class Handed extends Response {
-    readonly #value: unknown
-    constructor(value: unknown) {
-        super('{}', { headers: { 'content-type': 'application/json' } })
-        this.#value = value
-    }
-    override json(): Promise<unknown> {
-        return Promise.resolve(this.#value)
-    }
-}
 function build(item: Item): object {
     const inherited: Record<string, unknown> = {}
     const own: Record<string, unknown> = {}
@@ -333,45 +318,16 @@ function build(item: Item): object {
 const bodyValue = (body: Body): unknown =>
     'odd' in body ? ODD[body.odd]() : 'records' in body ? body.records.map(build) : build(body.record)
 
-// The own data of a value, deep, so that a prototype never decides an equality.
-function ownCopy(value: unknown): unknown {
-    if (Array.isArray(value)) return value.map(ownCopy)
-    if (typeof value !== 'object' || value === null) return value
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, ownCopy(entry)]))
-}
-const describeError = (error: unknown): unknown =>
-    error instanceof IgdbError
-        ? { class: errorClass(error), code: error.code, phase: error.phase, status: error.status }
-        : { class: errorClass(error) }
-
 type Sent = {
     readonly method: string
     readonly url: string
     readonly authorization: string | null
     readonly clientId: string | null
 }
-function clientOf(kind: ClientKind, fetch: typeof globalThis.fetch): unknown {
-    if (kind === 'api') return createIgdbClient({ clientId: 'id', accessToken: 'token', fetch })
-    if (kind === 'proxy')
-        return createIgdbClient({
-            clientId: 'id',
-            accessToken: 'token',
-            baseURL: 'https://proxy.example/igdb/v4',
-            fetch,
-        })
-    if (kind === 'emulator') return createIgdbClient({ emulator: createIgdbEmulator() })
-    if (kind === 'null') return null
-    if (kind === 'plain object') return { query: () => undefined }
-    if (kind === 'forged internals') return { [Symbol.for('@liry24/igdb/client-internals')]: 1 }
-    if (kind === 'forged null internals') return { [Symbol.for('@liry24/igdb/client-internals')]: null }
-    return () => undefined
-}
-const urlOf = (input: string | URL | Request): string =>
-    typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
 const signalOf = (signal: Signal): AbortSignal | undefined =>
     signal === 'aborted' ? AbortSignal.abort() : signal === 'live' ? new AbortController().signal : undefined
 
-async function runDumps(history: DumpsHistory, observe: (checkpoint: string, value: unknown) => void): Promise<void> {
+async function runDumps(history: DumpsHistory, observe: Observe): Promise<void> {
     let current: Call | undefined
     let requests: Sent[] = []
     const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -389,7 +345,7 @@ async function runDumps(history: DumpsHistory, observe: (checkpoint: string, val
     }
     let dumps: ReturnType<typeof createIgdbDumps>
     try {
-        dumps = createIgdbDumps(clientOf(history.client, fetch) as IgdbClient)
+        dumps = createIgdbDumps(createTestClient(history.client, fetch) as IgdbClient)
     } catch (error) {
         observe('created', { threw: errorClass(error) })
         return
@@ -408,7 +364,7 @@ async function runDumps(history: DumpsHistory, observe: (checkpoint: string, val
                 : dumps.get(call.endpoint as never, options))
             answer = { resolved: ownCopy(value) }
         } catch (error) {
-            answer = { rejected: describeError(error) }
+            answer = { rejected: describeIgdbError(error) }
         }
         observe(
             `requests ${index}`,
@@ -416,18 +372,6 @@ async function runDumps(history: DumpsHistory, observe: (checkpoint: string, val
         )
         observe(`answer ${index}`, answer)
     }
-}
-
-// When several errors are owed, any one of them is the law's answer (B6): settle a choice on the observed one.
-function settleChoices(observations: ReadonlyArray<Observation>, expected: readonly Entry[]): readonly Entry[] {
-    return expected.map(([checkpoint, value]): Entry => {
-        const observed = observations.find((entry) => entry.checkpoint === checkpoint)?.value
-        const choices =
-            typeof value === 'object' && value !== null && 'oneOf' in value ? (value.oneOf as unknown[]) : undefined
-        return choices !== undefined && choices.some((choice) => JSON.stringify(choice) === JSON.stringify(observed))
-            ? [checkpoint, observed]
-            : [checkpoint, value]
-    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -535,7 +479,7 @@ oracleProperty<DumpsHistory, readonly Entry[]>({
         statement:
             'For every client (one made by createIgdbClient() with an access token, through its default or another base URL, an emulator client, or something else) and every list() or get(endpoint) call with any status and body: createIgdbDumps() throws a TypeError for anything but a client made by createIgdbClient(); list() sends GET {base}dumps and get(endpoint) GET {base}dumps/{endpoint}, with the client credentials, once per call; each resolves to the body when it is an array of summaries (list) or one detail (get) whose fields are own properties that keep the field rules (endpoint and schema_version non-blank strings, file_name a non-blank string with no "/", "\\" or "..", updated_at and size_bytes non-negative safe integers, size_bytes optional or undefined, s3_url an https URL without credentials, schema an object of strings), an inherited field counting as absent; it rejects with IgdbError INVALID_RESPONSE for any other body, with IgdbError HTTP_ERROR and the status for a status other than 2xx, and with no request sent, with IgdbError ABORTED for a signal aborted before the call, and with a TypeError for get() of search or a name that is no IGDB endpoint, or on an emulator client; any of these when several apply.',
         authority:
-            'IGDB API docs "Data Dumps" (https://api-docs.igdb.com/#data-dumps: GET /v4/dumps and /v4/dumps/{endpoint}, Data Partners only); JSDoc of createIgdbDumps (@throws TypeError when client was not created by createIgdbClient()), IgdbDumpsClient.list and get (@throws TypeError for an unknown or unsupported endpoint, IgdbError on HTTP status including 403 or response validation) and of IgdbDataDumpDetail (a "pre-signed HTTPS S3 URL", size_bytes "when provided"); README "Data Dumps"; tests/dumps.test.ts "fetches available dumps …", "rejects search endpoint and validates dump payload fields strictly"; maintainer decision C6 (inherited properties are not read).',
+            'IGDB API docs "Data Dumps" (https://api-docs.igdb.com/#data-dumps: GET /v4/dumps and /v4/dumps/{endpoint}, Data Partners only); JSDoc of createIgdbDumps (@throws TypeError when client was not created by createIgdbClient()), IgdbDumpsClient.list and get (@throws TypeError for an unknown or unsupported endpoint, IgdbError on HTTP status including 403 or response validation) and of IgdbDataDumpDetail (a "pre-signed HTTPS S3 URL", size_bytes "when provided"); README "Data Dumps"; maintainer decision C6 (inherited properties are not read).',
         limits: 'Which error a call rejects with when several are owed, and the messages, are outside the law (maintainer decision B6). The field rules beyond the docs (a file name with ".." anywhere, a blank string) are read from the current design. How the client joins its base URL, retries and times out is the transport law. createIgdbClient() attaches its internals under the global symbol Symbol.for("@liry24/igdb/client-internals"), so that copies of the package bundled apart share clients: a value that carries an object there, the client\'s own or forged, is outside the law.',
     },
     histories: {
@@ -640,8 +584,7 @@ oracleProperty<DumpsHistory, readonly Entry[]>({
     reached: reachedOf,
     model: dumpsModel,
     driver: runDumps,
-    check: (_history, observations, expected) =>
-        compareTrace('dumps/requests', observations, settleChoices(observations, expected)),
+    check: settledTraceCheck('dumps/requests'),
     calibrations: [
         {
             name: 'an http S3 URL accepted',
@@ -656,21 +599,21 @@ oracleProperty<DumpsHistory, readonly Entry[]>({
             name: 'an inherited size read',
             law: 'dumps/requests',
             history: { constructed: 'size inherited and broken' },
-            corrupt: (trace) => replaceAt(trace, 'answer 0', () => ({ rejected: failure('INVALID_RESPONSE') })),
+            corrupt: (trace) => replaceAt(trace, 'answer 0', () => ({ rejected: igdbFailure('INVALID_RESPONSE') })),
         },
         {
             name: 'search requested',
             law: 'dumps/requests',
             history: { constructed: 'search' },
             corrupt: (trace) =>
-                replaceAt(trace, 'requests 0', () => [{ method: 'GET', url: `${BASE.api}dumps/search`, ...AUTH }]),
+                replaceAt(trace, 'requests 0', () => [{ method: 'GET', url: `${BASE.api}dumps/search`, ...TEST_AUTH }]),
         },
         {
             name: 'the base URL ignored',
             law: 'dumps/requests',
             history: { constructed: 'through a proxy' },
             corrupt: (trace) =>
-                replaceAt(trace, 'requests 0', () => [{ method: 'GET', url: `${BASE.api}dumps`, ...AUTH }]),
+                replaceAt(trace, 'requests 0', () => [{ method: 'GET', url: `${BASE.api}dumps`, ...TEST_AUTH }]),
         },
     ],
 })

@@ -9,7 +9,7 @@ decodeTagNumber(268435461) // { type: 'genre', typeId: 1, id: 5 }
 
 The laws. A Tag Number is its type ID times 2^28 plus its object ID, where the type is theme (0), genre (1), keyword (2),
 game (3) or player_perspective (4), given by name or by ID, and the object ID is a safe integer from 0 to 268435455 (IGDB
-API docs "Tag Numbers"; JSDoc of encodeTagNumber, decodeTagNumber and TAG_TYPES; tests/tags.test.ts).
+API docs "Tag Numbers"; JSDoc of `encodeTagNumber`, `decodeTagNumber` and `TAG_TYPES`).
 encodeTagNumber() returns it, and throws a TypeError for a type that is no name or ID of a type (an inherited property
 name such as "toString" included) or an object ID that is no safe integer, and a RangeError for an object ID out of
 range. TAG_TYPES holds the five types and is frozen. decodeTagNumber() returns the type name, type ID and object ID of an
@@ -24,14 +24,24 @@ so a module that throws while it loads is a rejected history.
 Limits. Which error a call throws when both the type and the object ID are wrong, and the messages, are outside the laws
 (maintainer decision B6).
 */
-import { oracleProperty, type Observation } from '@tanstack/oracles'
+import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 
-import { compareTrace, errorClass, outcome, replaceAt, SEEDS, type Entry } from './support.ts'
+import {
+    errorClass,
+    outcome,
+    replaceAt,
+    SEEDS,
+    settledTraceCheck,
+    traceCheck,
+    weighted,
+    type Entry,
+    type Observe,
+} from './support.ts'
 
 type TagsModule = typeof import('../../src/tags.ts')
 // The drivers load the module, so one that fails to load is a rejected history, not a test file that never runs.
-async function loadTags(observe: (checkpoint: string, value: unknown) => void): Promise<TagsModule | undefined> {
+async function loadTags(observe: Observe): Promise<TagsModule | undefined> {
     try {
         return await import('../../src/tags.ts')
     } catch (error) {
@@ -63,33 +73,15 @@ function valueOf(value: Value<string | number>): unknown {
     return made[value.odd]
 }
 
-// When several rules are broken, any of their errors is the law's answer (B6): settle a choice on the observed one.
-function settleChoices(observations: ReadonlyArray<Observation>, expected: readonly Entry[]): readonly Entry[] {
-    return expected.map(([checkpoint, value]): Entry => {
-        const observed = observations.find((entry) => entry.checkpoint === checkpoint)?.value
-        const choices =
-            typeof value === 'object' && value !== null && 'oneOf' in value ? (value.oneOf as unknown[]) : undefined
-        return choices !== undefined && choices.some((choice) => JSON.stringify(choice) === JSON.stringify(observed))
-            ? [checkpoint, observed]
-            : [checkpoint, value]
-    })
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Encoding.
-
 type EncodeHistory = { readonly type: Value<string | number>; readonly id: Value<number> }
 const encodeHistory: fc.Arbitrary<EncodeHistory> = fc.record({
-    type: fc.oneof(
-        { weight: 4, arbitrary: fc.constantFrom<string | number>(...NAMES) },
-        { weight: 3, arbitrary: fc.constantFrom<string | number>(0, 1, 2, 3, 4, -0) },
-        {
-            weight: 1,
-            arbitrary: fc.constantFrom<string | number>(-1, 5, 15, 1.5, Number.NaN, Number.POSITIVE_INFINITY),
-        },
-        {
-            weight: 1,
-            arbitrary: fc.constantFrom<string | number>(
+    type: weighted(
+        [4, fc.constantFrom<string | number>(...NAMES)],
+        [3, fc.constantFrom<string | number>(0, 1, 2, 3, 4, -0)],
+        [1, fc.constantFrom<string | number>(-1, 5, 15, 1.5, Number.NaN, Number.POSITIVE_INFINITY)],
+        [
+            1,
+            fc.constantFrom<string | number>(
                 'unknown',
                 'Genre',
                 ' genre',
@@ -99,36 +91,16 @@ const encodeHistory: fc.Arbitrary<EncodeHistory> = fc.record({
                 'toString',
                 'constructor',
             ),
-        },
-        { weight: 1, arbitrary: odd },
+        ],
+        [1, odd],
     ),
-    id: fc.oneof(
-        { weight: 4, arbitrary: fc.integer({ min: 0, max: MAX_ID }) },
-        { weight: 2, arbitrary: fc.constantFrom(0, 1, 5, 148, MAX_ID, -0) },
-        {
-            weight: 1,
-            arbitrary: fc.constantFrom(
-                -1,
-                TYPE_SPAN,
-                2 ** 31,
-                2 ** 32,
-                Number.MAX_SAFE_INTEGER,
-                -Number.MAX_SAFE_INTEGER,
-            ),
-        },
-        { weight: 1, arbitrary: fc.maxSafeInteger() },
-        {
-            weight: 1,
-            arbitrary: fc.constantFrom(
-                1.5,
-                0.1,
-                Number.NaN,
-                Number.POSITIVE_INFINITY,
-                Number.NEGATIVE_INFINITY,
-                2 ** 53,
-            ),
-        },
-        { weight: 1, arbitrary: odd },
+    id: weighted(
+        [4, fc.integer({ min: 0, max: MAX_ID })],
+        [2, fc.constantFrom(0, 1, 5, 148, MAX_ID, -0)],
+        [1, fc.constantFrom(-1, TYPE_SPAN, 2 ** 31, 2 ** 32, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER)],
+        [1, fc.maxSafeInteger()],
+        [1, fc.constantFrom(1.5, 0.1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 53)],
+        [1, odd],
     ),
 })
 // The ID of a type given by name (an own name of the table only) or by ID.
@@ -173,7 +145,7 @@ oracleProperty<EncodeHistory, readonly Entry[]>({
         statement:
             'For every type (a name, a number, another string or no number or string at all) and object ID, encodeTagNumber(type, id) returns the type ID times 2^28 plus the object ID when the type is one of theme (0), genre (1), keyword (2), game (3) or player_perspective (4) by its name or its ID and the object ID is a safe integer from 0 to 268435455; it throws a TypeError when the type is none of them (an inherited property name such as "toString" included) or the object ID is no safe integer, and a RangeError when the object ID is a safe integer out of that range, either one when the type is wrong too. TAG_TYPES maps exactly those five names to their IDs and is frozen.',
         authority:
-            'IGDB API docs "Tag Numbers" (https://api-docs.igdb.com/#tag-numbers: type IDs and the 28-bit object ID, "Genre (1) + Shooter (5) = 268435461"); JSDoc of encodeTagNumber (@throws TypeError for an unknown type or an ID that is no integer, RangeError for an ID outside 0–268435455) and TAG_TYPES; tests/tags.test.ts "encodes and decodes official IGDB Tag Number examples", "rejects invalid types, out-of-range IDs, and unknown tag numbers", "freezes TAG_TYPES".',
+            'IGDB API docs "Tag Numbers" (https://api-docs.igdb.com/#tag-numbers: type IDs and the 28-bit object ID, "Genre (1) + Shooter (5) = 268435461"); JSDoc of encodeTagNumber (@throws TypeError for an unknown type or an ID that is no integer, RangeError for an ID outside 0–268435455) and TAG_TYPES.',
         limits: 'Which error is thrown when both the type and the object ID are wrong, and the messages, are outside the law (maintainer decision B6).',
     },
     histories: {
@@ -230,8 +202,7 @@ oracleProperty<EncodeHistory, readonly Entry[]>({
         )
         observe('TAG_TYPES', { frozen: Object.isFrozen(tags.TAG_TYPES), entries: Object.entries(tags.TAG_TYPES) })
     },
-    check: (_history, observations, expected) =>
-        compareTrace('tags/encode', observations, settleChoices(observations, expected)),
+    check: settledTraceCheck('tags/encode'),
     calibrations: [
         {
             name: 'the type shifted by 27 bits',
@@ -259,12 +230,12 @@ oracleProperty<EncodeHistory, readonly Entry[]>({
 
 type DecodeHistory = { readonly tagNumber: Value<number> }
 const decodeHistory: fc.Arbitrary<DecodeHistory> = fc.record({
-    tagNumber: fc.oneof(
-        { weight: 5, arbitrary: fc.integer({ min: 0, max: 5 * TYPE_SPAN - 1 }) },
-        { weight: 2, arbitrary: fc.integer({ min: 5 * TYPE_SPAN, max: 2 ** 31 - 1 }) },
-        {
-            weight: 2,
-            arbitrary: fc.constantFrom(
+    tagNumber: weighted(
+        [5, fc.integer({ min: 0, max: 5 * TYPE_SPAN - 1 })],
+        [2, fc.integer({ min: 5 * TYPE_SPAN, max: 2 ** 31 - 1 })],
+        [
+            2,
+            fc.constantFrom(
                 268_435_461,
                 536_871_060,
                 0,
@@ -279,9 +250,9 @@ const decodeHistory: fc.Arbitrary<DecodeHistory> = fc.record({
                 Number.POSITIVE_INFINITY,
                 2 ** 53,
             ),
-        },
-        { weight: 1, arbitrary: fc.integer({ min: -(2 ** 31), max: -1 }) },
-        { weight: 1, arbitrary: odd },
+        ],
+        [1, fc.integer({ min: -(2 ** 31), max: -1 })],
+        [1, odd],
     ),
 })
 function decodeModel(history: DecodeHistory): readonly Entry[] {
@@ -308,7 +279,7 @@ oracleProperty<DecodeHistory, readonly Entry[]>({
         statement:
             'For every value, decodeTagNumber(value) returns { type, typeId, id } with typeId the integer part of value / 2^28, type its name and id the remainder, when the value is an integer from 0 to 2^32 - 1 whose type ID names a type (0 to 4), and that type and object ID encode back to the value by name and by ID; it throws a TypeError for anything else: another type ID, a number out of that range or no integer, or no number at all.',
         authority:
-            'IGDB API docs "Tag Numbers" (https://api-docs.igdb.com/#tag-numbers); JSDoc of decodeTagNumber (@throws TypeError when the value is no non-negative 32-bit integer or carries an unknown type ID); tests/tags.test.ts "encodes and decodes official IGDB Tag Number examples", "rejects invalid types, out-of-range IDs, and unknown tag numbers".',
+            'IGDB API docs "Tag Numbers" (https://api-docs.igdb.com/#tag-numbers); JSDoc of decodeTagNumber (@throws TypeError when the value is no non-negative 32-bit integer or carries an unknown type ID).',
         limits: 'The messages are outside the law (maintainer decision B6).',
     },
     histories: {
@@ -352,7 +323,7 @@ oracleProperty<DecodeHistory, readonly Entry[]>({
                 : [tags.encodeTagNumber(parts.type, parts.id), tags.encodeTagNumber(parts.typeId, parts.id)],
         )
     },
-    check: (_history, observations, expected) => compareTrace('tags/decode', observations, expected),
+    check: traceCheck('tags/decode'),
     calibrations: [
         {
             name: 'an unknown type ID decoded',

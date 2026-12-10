@@ -17,10 +17,8 @@ calls onQuery once with { endpoint, mode, query, options } (${endpoint}/count an
 'multiquery' for a multiquery; options only when the caller passed them, as the same object),
 then answers; an abort or a timeout that comes first rejects with IgdbError ABORTED or TIMEOUT and calls no onQuery; an
 error that onQuery throws or rejects with is the request's error, as it is; no timer is left once a request settles
-(tests/emulator.test.ts "enforces delayMs, AbortSignal, timeout, and onQuery error injection with IgdbError"; README
-"inject `IgdbError` failures"). Isolation: changing the records or aliases given to createIgdbEmulator, or the rows it
-returned, changes no later answer, and the exported built-in fixtures are deeply frozen (tests/emulator.test.ts
-"supports merge and replace modes without leaking external mutations", the fixture isFrozen assertions).
+(JSDoc of IgdbEmulatorOptions.delayMs and onQuery; README "inject `IgdbError` failures"). Isolation: changing the records or aliases given to createIgdbEmulator, or the rows it
+returned, changes no later answer, and the exported built-in fixtures are deeply frozen and refuse writes.
 
 How the oracle knows. The driver loads src/emulator.ts with a dynamic import, so a module that fails to load is an
 observation, and runs each history on the oracle clock: it advances virtual time past every timer and records when
@@ -32,13 +30,26 @@ absent while `onQuery: null` is rejected, and when a fractional delay fires is t
 questions. Times are chosen so that no two timers fire at the same moment: which of two simultaneous timers wins is
 not decided. The messages of its TypeErrors are outside the laws.
 */
-import { oracleProperty, useOracleClock } from '@tanstack/oracles'
+import { isDeepStrictEqual } from 'node:util'
+
+import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 import { vi } from 'vitest'
 
 import { createIgdbClient } from '../../src/client.ts'
 import { IgdbError } from '../../src/errors.ts'
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
+import {
+    choice,
+    drainMicrotasks,
+    errorClass,
+    replaceAt,
+    SEEDS,
+    traceCheck,
+    withOracleClock,
+    type Choice,
+    type Entry,
+    type Observe,
+} from './support.ts'
 
 // ---------------------------------------------------------------------------------------------------------------
 // The module under test, loaded by the drivers so that a failure to load is observed.
@@ -46,12 +57,10 @@ import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './suppor
 type EmulatorModule = typeof import('../../src/emulator.ts')
 const loadEmulator = (): Promise<EmulatorModule> => import('../../src/emulator.ts')
 // The built-in games, as the module exports them; the model of 'merge' mode starts from them.
-const FIXTURE_GAME_IDS: readonly number[] = await loadEmulator().then(
-    (module) => (module.defaultEmulatorDataset.games ?? []).map((game) => game.id),
-    () => [],
-)
+const FIXTURE_GAME_IDS: readonly number[] = await loadEmulator()
+    .then((module) => (module.defaultEmulatorDataset?.games ?? []).map((game) => game.id))
+    .catch(() => [])
 
-type Observe = (checkpoint: string, value: unknown) => void
 const describeError = (error: unknown, injected?: unknown): unknown =>
     error instanceof IgdbError
         ? {
@@ -67,34 +76,34 @@ const describeError = (error: unknown, injected?: unknown): unknown =>
 // Options.
 
 const MODES = {
-    absent: { given: false },
-    undefined: { given: true, value: undefined },
-    merge: { given: true, value: 'merge' },
-    replace: { given: true, value: 'replace' },
-    MERGE: { given: true, value: 'MERGE' },
-    empty: { given: true, value: '' },
-    zero: { given: true, value: 0 },
+    absent: choice(false),
+    undefined: choice(true, undefined),
+    merge: choice(true, 'merge'),
+    replace: choice(true, 'replace'),
+    MERGE: choice(true, 'MERGE'),
+    empty: choice(true, ''),
+    zero: choice(true, 0),
 } as const
 const DELAYS = {
-    absent: { given: false },
-    undefined: { given: true, value: undefined },
-    '0': { given: true, value: 0 },
-    '-0': { given: true, value: -0 },
-    '30': { given: true, value: 30 },
-    max: { given: true, value: 2_147_483_647 },
-    'max + 1': { given: true, value: 2_147_483_648 },
-    '-1': { given: true, value: -1 },
-    NaN: { given: true, value: Number.NaN },
-    Infinity: { given: true, value: Number.POSITIVE_INFINITY },
-    "'30'": { given: true, value: '30' },
-    true: { given: true, value: true },
+    absent: choice(false),
+    undefined: choice(true, undefined),
+    '0': choice(true, 0),
+    '-0': choice(true, -0),
+    '30': choice(true, 30),
+    max: choice(true, 2_147_483_647),
+    'max + 1': choice(true, 2_147_483_648),
+    '-1': choice(true, -1),
+    NaN: choice(true, Number.NaN),
+    Infinity: choice(true, Number.POSITIVE_INFINITY),
+    "'30'": choice(true, '30'),
+    true: choice(true, true),
 } as const
 const HOOKS = {
-    absent: { given: false },
-    undefined: { given: true, value: undefined },
-    function: { given: true, value: 'function' },
-    string: { given: true, value: 'onQuery' },
-    object: { given: true, value: 'object' },
+    absent: choice(false),
+    undefined: choice(true, undefined),
+    function: choice(true, 'function'),
+    string: choice(true, 'onQuery'),
+    object: choice(true, 'object'),
 } as const
 const SHAPES = {
     object: 'object',
@@ -108,14 +117,14 @@ type OptionsHistory = {
     readonly delayMs: keyof typeof DELAYS
     readonly onQuery: keyof typeof HOOKS
 }
-type Choice = { readonly given: boolean; readonly value?: unknown }
+const chosen = <T>(entry: Choice<T>): T | undefined => (entry.given ? entry.value : undefined)
 
 function optionsInput(history: OptionsHistory): unknown {
     if (history.shape !== 'object') return SHAPES[history.shape]
     const input: Record<string, unknown> = {}
-    const mode: Choice = MODES[history.mode]
-    const delay: Choice = DELAYS[history.delayMs]
-    const hook: Choice = HOOKS[history.onQuery]
+    const mode: Choice<unknown> = MODES[history.mode]
+    const delay: Choice<unknown> = DELAYS[history.delayMs]
+    const hook: Choice<unknown> = HOOKS[history.onQuery]
     if (mode.given) input.mode = mode.value
     if (delay.given) input.delayMs = delay.value
     if (hook.given) {
@@ -127,20 +136,19 @@ function optionsInput(history: OptionsHistory): unknown {
 // The documented domain of each option, read from the history's own values.
 function invalidOptions(history: OptionsHistory): string[] {
     if (history.shape !== 'object') return ['shape']
-    const mode: Choice = MODES[history.mode]
-    const delay: Choice = DELAYS[history.delayMs]
-    const hook: Choice = HOOKS[history.onQuery]
+    const mode = chosen<unknown>(MODES[history.mode])
+    const ms = chosen<unknown>(DELAYS[history.delayMs])
+    const hook = chosen<unknown>(HOOKS[history.onQuery])
     const invalid: string[] = []
-    if (mode.value !== undefined && mode.value !== 'merge' && mode.value !== 'replace') invalid.push('mode')
-    const ms = delay.value
+    if (mode !== undefined && mode !== 'merge' && mode !== 'replace') invalid.push('mode')
     if (ms !== undefined && !(typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 && ms <= 2_147_483_647)) {
         invalid.push('delayMs')
     }
-    if (hook.value !== undefined && hook.value !== 'function') invalid.push('onQuery')
+    if (hook !== undefined && hook !== 'function') invalid.push('onQuery')
     return invalid
 }
 const delayOf = (history: OptionsHistory): number => {
-    const value = (DELAYS[history.delayMs] as Choice).value
+    const value = chosen<unknown>(DELAYS[history.delayMs])
     return typeof value === 'number' ? value : 0
 }
 const answers = (history: OptionsHistory): boolean => delayOf(history) < 2_147_483_647
@@ -148,7 +156,7 @@ const answers = (history: OptionsHistory): boolean => delayOf(history) < 2_147_4
 function optionsModel(history: OptionsHistory): readonly Entry[] {
     const invalid = invalidOptions(history)
     if (invalid.length > 0) return [['created', { threw: 'TypeError' }]]
-    const replace = (MODES[history.mode] as Choice).value === 'replace'
+    const replace = chosen<unknown>(MODES[history.mode]) === 'replace'
     return [
         ['created', 'emulator'],
         ...(answers(history)
@@ -163,8 +171,7 @@ function optionsModel(history: OptionsHistory): readonly Entry[] {
 
 const ids = (rows: readonly { readonly id?: unknown }[]) => rows.map((row) => row.id)
 async function runOptions(history: OptionsHistory, observe: Observe): Promise<void> {
-    const clock = useOracleClock()
-    try {
+    await withOracleClock({}, async () => {
         let emulator: ReturnType<EmulatorModule['createIgdbEmulator']>
         try {
             const module = await loadEmulator()
@@ -192,9 +199,7 @@ async function runOptions(history: OptionsHistory, observe: Observe): Promise<vo
         await vi.advanceTimersByTimeAsync(delayOf(history))
         observe('answer', settled ?? 'pending')
         observe('timers', timers ?? 'pending')
-    } finally {
-        clock.release()
-    }
+    })
 }
 
 const OPTION_STATES = [
@@ -226,7 +231,7 @@ oracleProperty<OptionsHistory, readonly Entry[]>({
         statement:
             "For every options argument, createIgdbEmulator(options) throws a TypeError when options is not a plain object, mode is present and neither 'merge' nor 'replace', delayMs is present and not a finite number from 0 to 2147483647, or onQuery is present and not a function; otherwise the emulator answers a request after delayMs milliseconds, from the built-in fixtures unless mode is 'replace', and leaves no timer behind.",
         authority:
-            'JSDoc of IgdbEmulatorOptions (mode: "merge" (default) / "replace"; delayMs; onQuery); the TypeError messages of createIgdbEmulator; tests/emulator.test.ts "supports merge and replace modes"; Maintainer Decision C12.',
+            'JSDoc of IgdbEmulatorOptions (mode: "merge" (default) / "replace"; delayMs; onQuery); the TypeError messages of createIgdbEmulator; Maintainer Decision C12.',
         limits: 'Fractional delays are not generated (open questions); the message of the TypeError is outside the law (maintainer decision B6).',
     },
     histories: {
@@ -250,13 +255,13 @@ oracleProperty<OptionsHistory, readonly Entry[]>({
             ...(invalid.includes('mode') ? ['invalid mode'] : []),
             ...(invalid.includes('delayMs') ? ['invalid delay'] : []),
             ...(invalid.includes('onQuery') ? ['invalid onQuery'] : []),
-            ...(invalid.length === 0 && (MODES[history.mode] as Choice).value === undefined ? ['default mode'] : []),
+            ...(invalid.length === 0 && chosen<unknown>(MODES[history.mode]) === undefined ? ['default mode'] : []),
             ...(history.delayMs === 'max' && invalid.length === 0 ? ['longest delay'] : []),
         ]
     },
     model: optionsModel,
     driver: runOptions,
-    check: (_history, observations, expected) => compareTrace('emulator/options', observations, expected),
+    check: traceCheck('emulator/options'),
     calibrations: [
         {
             name: 'non-object options accepted',
@@ -374,120 +379,119 @@ function requestsModel(history: RequestsHistory): readonly Entry[] {
 }
 
 async function runRequests(history: RequestsHistory, observe: Observe): Promise<void> {
-    const clock = useOracleClock()
-    const originalFetch = globalThis.fetch
-    let fetchCalls = 0
-    globalThis.fetch = () => {
-        fetchCalls += 1
-        return Promise.reject(new Error('emulator must never call fetch'))
-    }
-    try {
-        const module = await loadEmulator()
-        const contexts: unknown[] = []
-        const injected = new IgdbError('HTTP_ERROR', 'request', { status: 429, retryAfter: 3 })
-        let current: unknown
-        const record = (context: {
-            readonly endpoint: string
-            readonly mode: string
-            readonly query: string
-            readonly options?: unknown
-        }) => {
-            contexts.push({
-                endpoint: context.endpoint,
-                mode: context.mode,
-                query: context.query,
-                ...('options' in context
-                    ? { options: context.options === current ? 'the request options' : String(context.options) }
-                    : {}),
-            })
+    await withOracleClock({}, async () => {
+        const originalFetch = globalThis.fetch
+        let fetchCalls = 0
+        globalThis.fetch = () => {
+            fetchCalls += 1
+            return Promise.reject(new Error('emulator must never call fetch'))
         }
-        const HOOK_RUNS: Record<
-            Exclude<Hook, 'none'>,
-            (context: Parameters<typeof record>[0]) => void | Promise<void>
-        > = {
-            record,
-            'throw IgdbError': (context) => {
-                record(context)
-                throw injected
-            },
-            'reject IgdbError': async (context) => {
-                record(context)
-                await Promise.resolve()
-                throw injected
-            },
-            'throw TypeError': (context) => {
-                record(context)
-                throw new TypeError('injected')
-            },
-        }
-        const client = createIgdbClient({
-            emulator: module.createIgdbEmulator({
-                mode: 'replace',
-                data: REQUEST_DATA,
-                delayMs: history.delayMs,
-                ...(history.onQuery === 'none' ? {} : { onQuery: HOOK_RUNS[history.onQuery] }),
-            }),
-        })
-        for (const [index, request] of history.requests.entries()) {
-            const controller = request.abort === null ? undefined : new AbortController()
-            if (request.abort === 'before') controller!.abort()
-            const options = passesOptions(request)
-                ? {
-                      ...(request.timeout === null ? {} : { timeout: request.timeout }),
-                      ...(controller ? { signal: controller.signal } : {}),
-                  }
-                : undefined
-            current = options
-            const abortTimer =
-                typeof request.abort === 'number' ? setTimeout(() => controller!.abort(), request.abort) : undefined
-            const started = Date.now()
-            let settled: { at: number; outcome: unknown } | undefined
-            let timers: number | undefined
-            const finish = (outcome: unknown) => {
-                settled = { at: Date.now() - started, outcome }
-                clearTimeout(abortTimer)
-                timers = vi.getTimerCount()
+        try {
+            const module = await loadEmulator()
+            const contexts: unknown[] = []
+            const injected = new IgdbError('HTTP_ERROR', 'request', { status: 429, retryAfter: 3 })
+            let current: unknown
+            const record = (context: {
+                readonly endpoint: string
+                readonly mode: string
+                readonly query: string
+                readonly options?: unknown
+            }) => {
+                contexts.push({
+                    endpoint: context.endpoint,
+                    mode: context.mode,
+                    query: context.query,
+                    ...('options' in context
+                        ? { options: context.options === current ? 'the request options' : String(context.options) }
+                        : {}),
+                })
             }
-            // One endpoint's type stands for both: the fields used exist on every row type.
-            const endpoint = request.endpoint as 'games'
-            const page = () => {
-                const base = client.query(endpoint)
-                return (request.field === 'id' ? base.fields('id') : base.fields('name')).limit(request.limit)
+            const HOOK_RUNS: Record<
+                Exclude<Hook, 'none'>,
+                (context: Parameters<typeof record>[0]) => void | Promise<void>
+            > = {
+                record,
+                'throw IgdbError': (context) => {
+                    record(context)
+                    throw injected
+                },
+                'reject IgdbError': async (context) => {
+                    record(context)
+                    await Promise.resolve()
+                    throw injected
+                },
+                'throw TypeError': (context) => {
+                    record(context)
+                    throw new TypeError('injected')
+                },
             }
-            const RUNS: Record<Request['kind'], () => Promise<object>> = {
-                page: async () => ({ rows: await page().execute(options) }),
-                count: async () => ({ count: await page().count(options) }),
-                multiquery: async () => ({
-                    result: await client
-                        .multiquery((q) => {
-                            const sub = q(endpoint)
-                            return {
-                                page: (request.field === 'id' ? sub.fields('id') : sub.fields('name')).limit(
-                                    request.limit,
-                                ),
-                            }
-                        })
-                        .execute(options),
+            const client = createIgdbClient({
+                emulator: module.createIgdbEmulator({
+                    mode: 'replace',
+                    data: REQUEST_DATA,
+                    delayMs: history.delayMs,
+                    ...(history.onQuery === 'none' ? {} : { onQuery: HOOK_RUNS[history.onQuery] }),
                 }),
+            })
+            for (const [index, request] of history.requests.entries()) {
+                const controller = request.abort === null ? undefined : new AbortController()
+                if (request.abort === 'before') controller!.abort()
+                const options = passesOptions(request)
+                    ? {
+                          ...(request.timeout === null ? {} : { timeout: request.timeout }),
+                          ...(controller ? { signal: controller.signal } : {}),
+                      }
+                    : undefined
+                current = options
+                const abortTimer =
+                    typeof request.abort === 'number' ? setTimeout(() => controller!.abort(), request.abort) : undefined
+                const started = Date.now()
+                let settled: { at: number; outcome: unknown } | undefined
+                let timers: number | undefined
+                const finish = (outcome: unknown) => {
+                    settled = { at: Date.now() - started, outcome }
+                    clearTimeout(abortTimer)
+                    timers = vi.getTimerCount()
+                }
+                // One endpoint's type stands for both: the fields used exist on every row type.
+                const endpoint = request.endpoint as 'games'
+                const page = () => {
+                    const base = client.query(endpoint)
+                    return (request.field === 'id' ? base.fields('id') : base.fields('name')).limit(request.limit)
+                }
+                const RUNS: Record<Request['kind'], () => Promise<object>> = {
+                    page: async () => ({ rows: await page().execute(options) }),
+                    count: async () => ({ count: await page().count(options) }),
+                    multiquery: async () => ({
+                        result: await client
+                            .multiquery((q) => {
+                                const sub = q(endpoint)
+                                return {
+                                    page: (request.field === 'id' ? sub.fields('id') : sub.fields('name')).limit(
+                                        request.limit,
+                                    ),
+                                }
+                            })
+                            .execute(options),
+                    }),
+                }
+                void RUNS[request.kind]().then(finish, (error: unknown) => finish(describeError(error, injected)))
+                if (history.delayMs === 0) {
+                    // Microtasks only: the clock stands still, so no timer runs.
+                    await drainMicrotasks(() => settled !== undefined)
+                    observe(`request ${index} without timers`, settled ?? 'pending')
+                }
+                await vi.advanceTimersByTimeAsync(2 * DEFAULT_TIMEOUT)
+                clearTimeout(abortTimer)
+                observe(`request ${index}`, settled ?? 'pending')
+                observe(`contexts after ${index}`, [...contexts])
+                observe(`timers after ${index}`, timers ?? 'pending')
             }
-            void RUNS[request.kind]().then(finish, (error: unknown) => finish(describeError(error, injected)))
-            if (history.delayMs === 0) {
-                // Microtasks only: the clock stands still, so no timer runs.
-                const pending = () => settled === undefined
-                for (let turn = 0; turn < 200 && pending(); turn += 1) await Promise.resolve()
-                observe(`request ${index} without timers`, settled ?? 'pending')
-            }
-            await vi.advanceTimersByTimeAsync(2 * DEFAULT_TIMEOUT)
-            clearTimeout(abortTimer)
-            observe(`request ${index}`, settled ?? 'pending')
-            observe(`contexts after ${index}`, [...contexts])
-            observe(`timers after ${index}`, timers ?? 'pending')
+            observe('fetch calls', fetchCalls)
+        } finally {
+            globalThis.fetch = originalFetch
         }
-        observe('fetch calls', fetchCalls)
-    } finally {
-        globalThis.fetch = originalFetch
-        clock.release()
-    }
+    })
 }
 
 const REQUEST_STATES = [
@@ -536,7 +540,7 @@ oracleProperty<RequestsHistory, readonly Entry[]>({
         statement:
             "For every emulator delay, onQuery and sequence of requests, each request waits delayMs (with no delay, it settles without waiting for any timer) and never calls fetch, then calls onQuery once with { endpoint, mode, query, options } (for a page its endpoint, mode 'query' and its query text; for count() '<endpoint>/count', mode 'count' and only its where and search clauses; for a multiquery 'multiquery', mode 'multiquery' and its named queries; options only when the caller passed them, as that same object), then answers with its page, its count, or its results by name; an abort or a timeout that comes before the delay ends rejects at that moment with IgdbError ABORTED or TIMEOUT (phase request) and calls no onQuery; an error that onQuery throws or rejects with is the request's error, unchanged; and no timer is pending once a request settles.",
         authority:
-            'tests/emulator.test.ts "enforces delayMs, AbortSignal, timeout, and onQuery error injection with IgdbError"; JSDoc of IgdbEmulatorOptions.delayMs and onQuery ("Throw an IgdbError here to simulate 429 / 502 / 503"); README "inject `IgdbError` failures".',
+            'JSDoc of IgdbEmulatorOptions.delayMs and onQuery ("Throw an IgdbError here to simulate 429 / 502 / 503"); README "inject `IgdbError` failures".',
         limits: 'Times never tie: which of two timers due at the same moment fires first is not decided.',
     },
     histories: {
@@ -605,7 +609,7 @@ oracleProperty<RequestsHistory, readonly Entry[]>({
     },
     model: requestsModel,
     driver: runRequests,
-    check: (_history, observations, expected) => compareTrace('emulator/requests', observations, expected),
+    check: traceCheck('emulator/requests'),
     calibrations: [
         {
             name: 'onQuery called after an abort during the delay',
@@ -698,6 +702,7 @@ function isolationModel(history: IsolationHistory): readonly Entry[] {
     )
     return [
         ['unfrozen fixtures', []],
+        ['fixture mutations', { refused: true, unchanged: true }],
         ['table before', table],
         ['search before', found],
         ...history.mutations.flatMap((_mutation, index): Entry[] => [
@@ -707,19 +712,68 @@ function isolationModel(history: IsolationHistory): readonly Entry[] {
     ]
 }
 
-// The paths in a value that are objects or arrays and not frozen.
-function unfrozen(value: unknown, at: string): string[] {
-    if (typeof value !== 'object' || value === null) return []
+// The paths in a value that are objects or arrays and not frozen (a missing root fixture counts as unfrozen).
+function unfrozen(value: unknown, at: string, root = false): string[] {
+    if (typeof value !== 'object' || value === null) return root ? [at] : []
     const own = Object.isFrozen(value) ? [] : [at]
     return [...own, ...Object.entries(value).flatMap(([key, item]) => unfrozen(item, `${at}.${key}`))]
+}
+function fixtureMutations(module: EmulatorModule): unknown {
+    try {
+        const before = structuredClone({
+            dataset: module.defaultEmulatorDataset,
+            aliases: module.defaultEmulatorAliases,
+        })
+        const tables = Object.values(
+            module.defaultEmulatorDataset as unknown as Readonly<Record<string, readonly Record<string, unknown>[]>>,
+        )
+        const nestedList = tables
+            .flat()
+            .flatMap((row) =>
+                Object.values(row).filter((value): value is unknown[] => Array.isArray(value) && value.length > 0),
+            )[0]!
+        const aliasList = Object.values(module.defaultEmulatorAliases).find(
+            (value) => Array.isArray(value) && value.length > 0,
+        )!
+        const attempts: readonly [object, 'set' | 'delete' | 'add'][] = [
+            [module.defaultEmulatorDataset, 'set'],
+            [tables[0]!, 'add'],
+            [tables.flat()[3]!, 'set'],
+            [nestedList, 'add'],
+            [module.defaultEmulatorAliases, 'set'],
+            [aliasList, 'delete'],
+        ]
+        const refused = attempts.every(([target, change]) => {
+            const key = Object.keys(target)[0]!
+            return !(change === 'set'
+                ? Reflect.set(target, key, 'changed')
+                : change === 'delete'
+                  ? Reflect.deleteProperty(target, key)
+                  : Reflect.set(
+                        target,
+                        Array.isArray(target) ? String((target as unknown[]).length) : 'added',
+                        'added',
+                    ))
+        })
+        return {
+            refused,
+            unchanged: isDeepStrictEqual(
+                { dataset: module.defaultEmulatorDataset, aliases: module.defaultEmulatorAliases },
+                before,
+            ),
+        }
+    } catch (error) {
+        return { threw: errorClass(error) }
+    }
 }
 
 async function runIsolation(history: IsolationHistory, observe: Observe): Promise<void> {
     const module = await loadEmulator()
     observe('unfrozen fixtures', [
-        ...unfrozen(module.defaultEmulatorDataset, 'defaultEmulatorDataset'),
-        ...unfrozen(module.defaultEmulatorAliases, 'defaultEmulatorAliases'),
+        ...unfrozen(module.defaultEmulatorDataset, 'defaultEmulatorDataset', true),
+        ...unfrozen(module.defaultEmulatorAliases, 'defaultEmulatorAliases', true),
     ])
+    observe('fixture mutations', fixtureMutations(module))
     const games = ISOLATION_GAMES.map((game) => structuredClone(game))
     const aliases = structuredClone(ISOLATION_ALIASES) as Record<number, string[]>
     const client = createIgdbClient({
@@ -796,9 +850,9 @@ oracleProperty<IsolationHistory, readonly Entry[]>({
     owns: ['src/emulator.ts', 'src/emulator-bridge.ts'],
     law: {
         statement:
-            'For every sequence of changes to the records and aliases given to createIgdbEmulator, and to the rows it returned, every later answer equals the answer before the changes; and every object and array in the exported defaultEmulatorDataset and defaultEmulatorAliases is frozen.',
+            'For every sequence of changes to the records and aliases given to createIgdbEmulator, and to the rows it returned, every later answer equals the answer before the changes; and every object and array in the exported defaultEmulatorDataset and defaultEmulatorAliases is frozen and refuses writes.',
         authority:
-            'tests/emulator.test.ts "supports merge and replace modes without leaking external mutations" and its Object.isFrozen(defaultEmulatorDataset / defaultEmulatorAliases) assertions; the phase plan item "deepFreeze immutability of returned objects and defaultEmulatorDataset".',
+            'JSDoc of IgdbEmulatorOptions ("does not leak mutations"), Readonly types of defaultEmulatorDataset and defaultEmulatorAliases in src/emulator.ts, and deep-freeze immutability of returned objects and built-in fixtures.',
         limits: 'Only replace mode is changed from outside; merge-mode fixtures are covered by the frozen check.',
     },
     histories: {
@@ -841,7 +895,7 @@ oracleProperty<IsolationHistory, readonly Entry[]>({
     ],
     model: isolationModel,
     driver: runIsolation,
-    check: (_history, observations, expected) => compareTrace('emulator/isolation', observations, expected),
+    check: traceCheck('emulator/isolation'),
     calibrations: [
         {
             name: 'a renamed given record leaks',
@@ -857,6 +911,12 @@ oracleProperty<IsolationHistory, readonly Entry[]>({
             law: 'emulator/isolation',
             history: { constructed: 'given alias changed' },
             corrupt: (trace) => replaceAt(trace, 'unfrozen fixtures', () => ['defaultEmulatorDataset.games.0']),
+        },
+        {
+            name: 'a nested fixture record mutated',
+            law: 'emulator/isolation',
+            history: { constructed: 'given record changed' },
+            corrupt: (trace) => replaceAt(trace, 'fixture mutations', () => ({ refused: false, unchanged: false })),
         },
     ],
 })

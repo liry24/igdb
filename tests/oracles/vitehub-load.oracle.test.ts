@@ -25,7 +25,7 @@ import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 import { vi } from 'vitest'
 
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
+import { errorClass, replaceAt, SEEDS, traceCheck, type Entry } from './support.ts'
 
 const EXPORTS = [
     'ViteHubIgdbMultiQuery',
@@ -56,7 +56,7 @@ oracleProperty<'fresh load', readonly Entry[]>({
         statement:
             "For every fresh load of @liry24/igdb/vitehub, with no credential, Server Env or Nitro server, the module loads, exports exactly useIgdbQuery, useIgdbMultiquery, useIgdbMode, ViteHubIgdbQuery, ViteHubIgdbMultiQuery, igdbEnv, igdbErrors and createKvTokenCache, igdbErrors has a constructor for every code of the error table, a query and a multiquery build their text without a credential, useIgdbMode() answers 'unconfigured' (including against the real unmocked useServerEnv() diagnostic), and executing without credentials returns IGDB_CONFIG_MISSING.",
         authority:
-            'package.json exports "./vitehub"; README subpath table ("igdbEnv, useIgdbQuery, useIgdbMultiquery, useIgdbMode, KV") and "Errors" table; JSDoc of ViteHubIgdbQuery.build ("Serialize the APICalypse request body synchronously without I/O"), ViteHubIgdbMultiQuery.build and useIgdbMode ("unconfigured: queries return IGDB_CONFIG_MISSING"); tests/vitehub.test.ts "treats the real ENV_NOT_GENERATED diagnostic as an unconfigured Server Env".',
+            'package.json exports "./vitehub"; README subpath table ("igdbEnv, useIgdbQuery, useIgdbMultiquery, useIgdbMode, KV") and "Errors" table; JSDoc of ViteHubIgdbQuery.build ("Serialize the APICalypse request body synchronously without I/O"), ViteHubIgdbMultiQuery.build and useIgdbMode ("unconfigured: queries return IGDB_CONFIG_MISSING"); real useServerEnv() ENV_NOT_GENERATED behavior.',
         limits: 'The error texts and data belong to vitehub/result-errors.',
     },
     histories: {
@@ -104,7 +104,7 @@ oracleProperty<'fresh load', readonly Entry[]>({
             observe('load', { threw: errorClass(error) })
         }
     },
-    check: (_history, observations, expected) => compareTrace('vitehub/module-load', observations, expected),
+    check: traceCheck('vitehub/module-load'),
     calibrations: [
         {
             name: 'a code without a constructor',

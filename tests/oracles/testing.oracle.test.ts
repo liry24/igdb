@@ -14,8 +14,7 @@ and a test may load it twice), and queries and multiqueries of either copy made 
 credentials, each answers from the emulator installed last, with useIgdbMode() 'emulator' and without the cache, until
 a reset, and live again after it; `setIgdbEmulator()` installs and returns the very emulator it is given, a new
 emulator from the options it is given, or one over the built-in fixtures when given nothing, and throws a TypeError for
-a value that is no object, leaving the installed emulator in place (JSDoc of setIgdbEmulator and resetIgdbEmulator;
-tests/testing.test.ts).
+a value that is no object, leaving the installed emulator in place (JSDoc of setIgdbEmulator and resetIgdbEmulator).
 
 How the oracle knows. The model keeps the emulator installed last, by the rows it answers with. A fetch stand-in
 answers live with its own marker row, and a stand-in for `vite-hub/cache` counts the runners defined.
@@ -23,14 +22,14 @@ answers live with its own marker row, and a stand-in for `vite-hub/cache` counts
 Limits. A value that is not an emulator, written into the shared global slot by something else, counts as no emulator:
 the current design, which no document decides.
 */
-import { oracleProperty, type Observation } from '@tanstack/oracles'
+import { oracleProperty } from '@tanstack/oracles'
 import * as fc from 'fast-check'
 import { vi } from 'vitest'
 
 import * as emulatorCopy from '../../src/emulator.ts'
 import * as testingCopy from '../../src/testing.ts'
 import * as vitehubCopy from '../../src/vitehub.ts'
-import { compareTrace, errorClass, replaceAt, SEEDS, type Entry } from './support.ts'
+import { errorClass, replaceAt, SEEDS, traceCheck, urlOf, weighted, type Entry, type Observe } from './support.ts'
 
 const doubles = vi.hoisted(() => ({ definitions: 0 }))
 // A cache that runs every call: what this law needs to see is whether a runner is defined at all.
@@ -77,38 +76,35 @@ type TestingStep =
     | { readonly op: 'foreign value'; readonly value: Foreign }
     | { readonly op: 'query'; readonly copy: Copy; readonly cached: boolean; readonly kind: 'query' | 'multiquery' }
 const copy = fc.constantFrom<Copy>(0, 1)
-const testingStep: fc.Arbitrary<TestingStep> = fc.oneof(
-    {
-        weight: 3,
-        arbitrary: fc.record({
+const testingStep: fc.Arbitrary<TestingStep> = weighted(
+    [
+        3,
+        fc.record({
             op: fc.constant('set' as const),
             copy,
-            value: fc.oneof(
-                {
-                    weight: 3,
-                    arbitrary: fc.constantFrom<Installed>('instance A', 'instance B', 'options', 'nothing'),
-                },
-                { weight: 1, arbitrary: fc.constantFrom<Invalid>('string', 'null', 'array', 'function') },
+            value: weighted(
+                [3, fc.constantFrom<Installed>('instance A', 'instance B', 'options', 'nothing')],
+                [1, fc.constantFrom<Invalid>('string', 'null', 'array', 'function')],
             ),
         }),
-    },
-    { weight: 2, arbitrary: fc.record({ op: fc.constant('reset' as const), copy }) },
-    {
-        weight: 1,
-        arbitrary: fc.record({
+    ],
+    [2, fc.record({ op: fc.constant('reset' as const), copy })],
+    [
+        1,
+        fc.record({
             op: fc.constant('foreign value' as const),
             value: fc.constantFrom<Foreign>('object', 'string', 'null', 'number', 'array'),
         }),
-    },
-    {
-        weight: 4,
-        arbitrary: fc.record({
+    ],
+    [
+        4,
+        fc.record({
             op: fc.constant('query' as const),
             copy,
             cached: fc.boolean(),
             kind: fc.constantFrom('query' as const, 'multiquery' as const),
         }),
-    },
+    ],
 )
 
 // The rows each source answers `fields id; limit 1;` with.
@@ -168,12 +164,12 @@ function testingModel(steps: readonly TestingStep[]): readonly Entry[] {
 }
 
 let cacheNumber = 0
-async function runTesting(steps: readonly TestingStep[], observe: (checkpoint: string, value: unknown) => void) {
+async function runTesting(steps: readonly TestingStep[], observe: Observe) {
     const packages = [FIRST, await secondCopy()] as const
     let requests = 0
     // IGDB answers live with its marker row, to a multiquery as the result of its one query.
     const fetch = async (input: string | URL | Request): Promise<Response> => {
-        const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input
+        const url = urlOf(input)
         requests += 1
         const rows = [{ id: LIVE_ROW }]
         return Response.json(url.endsWith('/multiquery') ? [{ name: 'page', result: rows }] : rows)
@@ -276,6 +272,16 @@ const TESTING_STATES = [
     'multiquery from the emulator',
 ] as const
 
+const setStep = (pkg: Copy, value: Installed | Invalid): TestingStep => ({ op: 'set', copy: pkg, value })
+const resetStep = (pkg: Copy): TestingStep => ({ op: 'reset', copy: pkg })
+const foreignStep = (value: Foreign): TestingStep => ({ op: 'foreign value', value })
+const queryStep = (pkg: Copy, cached = false, kind: 'query' | 'multiquery' = 'query'): TestingStep => ({
+    op: 'query',
+    copy: pkg,
+    cached,
+    kind,
+})
+
 oracleProperty<readonly TestingStep[], readonly Entry[]>({
     id: 'testing/installed-emulator',
     owns: ['src/testing.ts', 'src/testing-registry.ts'],
@@ -283,7 +289,7 @@ oracleProperty<readonly TestingStep[], readonly Entry[]>({
         statement:
             "For every sequence of setIgdbEmulator() and resetIgdbEmulator() calls, through either of two copies of the package, and useIgdbQuery() queries and useIgdbMultiquery() multiqueries of either copy made beforehand with live credentials (which are made without error), each answers from the emulator installed last, with useIgdbMode() 'emulator' and no cache runner, until resetIgdbEmulator(), and live after it; setIgdbEmulator() installs and returns the very emulator it is given, a new one made from the options it is given, or one over the built-in fixtures when given nothing, and throws a TypeError for a value that is no object, leaving the installed emulator in place.",
         authority:
-            'JSDoc of setIgdbEmulator ("answer from an emulator until resetIgdbEmulator()", "takes precedence over live credentials", "query.cache() is bypassed", "Returns the installed emulator") and resetIgdbEmulator; JSDoc of resolveExecution in src/vitehub/client.ts ("An emulator installed by @liry24/igdb/testing overrides everything else", shared by useIgdbMode() and execution); tests/testing.test.ts.',
+            'JSDoc of setIgdbEmulator ("answer from an emulator until resetIgdbEmulator()", "takes precedence over live credentials", "query.cache() is bypassed", "Returns the installed emulator") and resetIgdbEmulator; JSDoc of resolveExecution in src/vitehub/client.ts ("An emulator installed by @liry24/igdb/testing overrides everything else", shared by useIgdbMode() and execution).',
         limits: 'A value that is not an emulator in the shared global slot counts as no emulator: the current design.',
     },
     histories: {
@@ -296,42 +302,38 @@ oracleProperty<readonly TestingStep[], readonly Entry[]>({
                 name: 'installed then reset',
                 enters: ['installed then reset', 'cache bypassed', 'multiquery from the emulator'],
                 build: () => [
-                    { op: 'set', copy: 0, value: 'options' },
-                    { op: 'query', copy: 0, cached: true, kind: 'multiquery' },
-                    { op: 'reset', copy: 0 },
-                    { op: 'query', copy: 0, cached: true, kind: 'multiquery' },
+                    setStep(0, 'options'),
+                    queryStep(0, true, 'multiquery'),
+                    resetStep(0),
+                    queryStep(0, true, 'multiquery'),
                 ],
             },
             {
                 name: 'replaced',
                 enters: ['replaced', 'other copy'],
                 build: () => [
-                    { op: 'set', copy: 1, value: 'instance A' },
-                    { op: 'set', copy: 0, value: 'nothing' },
-                    { op: 'query', copy: 1, cached: false, kind: 'query' },
-                    { op: 'reset', copy: 1 },
-                    { op: 'query', copy: 0, cached: false, kind: 'query' },
+                    setStep(1, 'instance A'),
+                    setStep(0, 'nothing'),
+                    queryStep(1),
+                    resetStep(1),
+                    queryStep(0),
                 ],
             },
             {
                 name: 'invalid value kept the installed one',
                 enters: ['invalid value kept the installed one'],
-                build: () => [
-                    { op: 'set', copy: 0, value: 'instance B' },
-                    { op: 'set', copy: 0, value: 'null' },
-                    { op: 'query', copy: 0, cached: false, kind: 'query' },
-                ],
+                build: () => [setStep(0, 'instance B'), setStep(0, 'null'), queryStep(0)],
             },
             {
                 name: 'foreign value',
                 enters: ['foreign value'],
                 build: () => [
-                    { op: 'foreign value', value: 'string' },
-                    { op: 'query', copy: 1, cached: false, kind: 'query' },
-                    { op: 'foreign value', value: 'null' },
-                    { op: 'query', copy: 0, cached: true, kind: 'query' },
-                    { op: 'foreign value', value: 'array' },
-                    { op: 'query', copy: 1, cached: false, kind: 'query' },
+                    foreignStep('string'),
+                    queryStep(1),
+                    foreignStep('null'),
+                    queryStep(0, true),
+                    foreignStep('array'),
+                    queryStep(1),
                 ],
             },
         ],
@@ -363,8 +365,7 @@ oracleProperty<readonly TestingStep[], readonly Entry[]>({
     },
     model: testingModel,
     driver: runTesting,
-    check: (_steps, observations: ReadonlyArray<Observation>, expected) =>
-        compareTrace('testing/installed-emulator', observations, expected),
+    check: traceCheck('testing/installed-emulator'),
     calibrations: [
         {
             name: 'the emulator kept after a reset',

@@ -31,13 +31,11 @@ in lower case, a default port dropped), without trailing slashes.
 
 The laws. For every valid id, documented size, format option and base URL option, the result is the URL built from
 them, with `jpg` when the format is omitted or `undefined` (README "Image URLs"; JSDoc of `igdbImageUrl` and
-`IgdbImageUrlOptions`; tests/images.test.ts). For every IGDB image URL or URL under the base, the result equals the
-result for the id it holds (README: "replaces the size"; tests/images.test.ts "normalizes uppercase host, default port,
-and uppercase extensions"). For every missing or untrusted reference, the result is `undefined` (JSDoc: "missing or
-untrusted values never produce a URL"; tests/images.test.ts). For every size outside the table, format outside
+`IgdbImageUrlOptions`). For every IGDB image URL or URL under the base, the result equals the
+result for the id it holds (README: "replaces the size"). For every missing or untrusted reference, the result is `undefined` (JSDoc: "missing or
+untrusted values never produce a URL"). For every size outside the table, format outside
 `jpg | png | webp`, or base URL that is not a non-empty http(s) URL string without credentials, query or fragment, the
-call throws `TypeError`, whatever the reference (README; tests/images.test.ts: "Size is validated even when the image
-is missing"). A preset is a string: `undefined`, a number, an array, or an object that answers every string method as
+call throws `TypeError`, whatever the reference (README; JSDoc of `igdbImageUrl`). A preset is a string: `undefined`, a number, an array, or an object that answers every string method as
 `'thumb'` would, is not one, and throws.
 
 How the oracle knows. Each history is a record of primitive parts (an id, a scheme, letter cases, a port, a source
@@ -56,6 +54,7 @@ import { differs, oracleProperty, pass, type Observation } from '@tanstack/oracl
 import * as fc from 'fast-check'
 
 import { igdbImageUrl } from '../../src/images.ts'
+import { outcome, patchCases, pick, replaceAt, SEEDS, weighted, type Observe, type Outcome } from './support.ts'
 
 // The documented size table: the public IgdbImageSize type and README "Image URLs".
 const BASE_SIZES = [
@@ -76,11 +75,9 @@ const CDN_HOST = 'images.igdb.com'
 const CDN_PATH = '/igdb/image/upload'
 const CDN = `https://${CDN_HOST}${CDN_PATH}`
 const ALNUM = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789'.split('')
-const SEEDS = [20261208, 7]
 const DEFAULT_PORTS: Record<string, string> = { 'https:': ':443', 'http:': ':80', '': ':443' }
 
 type FormatChoice = 'absent' | 'undefined' | 'jpg' | 'png' | 'webp'
-type Outcome = { readonly returned: string | undefined } | { readonly threw: string }
 type Scheme = 'https:' | 'http:'
 
 // A base URL option, as parts. `spelling` says whether the option is absent, set to undefined, or set to the base
@@ -165,17 +162,16 @@ function call(
     format: Spelled,
     baseURL: Spelled,
     emptyObject: boolean,
-    observe: (checkpoint: string, value: unknown) => void,
+    observe: Observe,
 ): void {
     const options: Record<string, unknown> = {}
     if (format !== ABSENT) options.format = format
     if (baseURL !== ABSENT) options.baseURL = baseURL
     const rest: [] | [Record<string, unknown>] = Object.keys(options).length === 0 && !emptyObject ? [] : [options]
-    try {
-        observe('result', { returned: imageUrlAtRuntime(input, size, ...rest) } satisfies Outcome)
-    } catch (error) {
-        observe('result', { threw: error instanceof Error ? error.name : typeof error } satisfies Outcome)
-    }
+    observe(
+        'result',
+        outcome(() => imageUrlAtRuntime(input, size, ...rest)),
+    )
 }
 
 const spelledFormatChoice = (format: FormatChoice): Spelled =>
@@ -194,9 +190,15 @@ function checkResult(law: string) {
         ) ?? pass
 }
 
-function replaceResult(trace: ReadonlyArray<Observation>, value: Outcome): ReadonlyArray<Observation> {
-    return trace.map((entry) => (entry.checkpoint === 'result' ? { checkpoint: 'result', value } : entry))
-}
+const replaceResult = (trace: ReadonlyArray<Observation>, value: Outcome): ReadonlyArray<Observation> =>
+    replaceAt(trace, 'result', () => value)
+
+const rejectedAsUndefined = (name: string, law: string, constructed: string) => ({
+    name,
+    law,
+    history: { constructed },
+    corrupt: (trace: ReadonlyArray<Observation>) => replaceResult(trace, { returned: undefined }),
+})
 
 const imageId = fc.string({ unit: fc.constantFrom(...ALNUM), minLength: 1, maxLength: 64 })
 const documentedSize = fc.constantFrom(...SIZES)
@@ -239,6 +241,20 @@ type IdHistory = {
     readonly base: BaseParts
 }
 
+const idBaseCase = (
+    name: string,
+    basePatch: Partial<BaseParts>,
+    enters: readonly string[] = ['custom base', name],
+) => ({
+    name,
+    enters,
+    build: (history: IdHistory): IdHistory => ({
+        ...history,
+        ...(name === 'empty options object' ? { format: 'absent' as const } : {}),
+        base: { ...history.base, ...basePatch },
+    }),
+})
+
 oracleProperty<IdHistory, Outcome>({
     id: 'images/id-url',
     owns: ['src/images.ts'],
@@ -246,7 +262,7 @@ oracleProperty<IdHistory, Outcome>({
         statement:
             "For every image_id of 1 to 64 ASCII letters and digits, every documented size, a format that is omitted, undefined or one of 'jpg', 'png' and 'webp', and a baseURL that is omitted, undefined or an http(s) URL, igdbImageUrl(id, size, { format, baseURL }) returns `<base>/t_<size>/<id>.<format>`, with 'jpg' when no format is given and `https://images.igdb.com/igdb/image/upload` when no base is given; a given base is written as a URL parser writes its origin and path (scheme and host in lower case, a default port dropped), without trailing slashes.",
         authority:
-            'README.md "Image URLs" (examples, size/format list and baseURL); JSDoc of igdbImageUrl, IgdbImageUrlOptions.format ("Default: \'jpg\'") and IgdbImageUrlOptions.baseURL in src/images.ts; tests/images.test.ts "builds a URL from an image_id" and "supports a custom baseURL" (trailing slash removed).',
+            'README.md "Image URLs" (examples, size/format list and baseURL); JSDoc of igdbImageUrl, IgdbImageUrlOptions.format ("Default: \'jpg\'") and IgdbImageUrlOptions.baseURL in src/images.ts.',
         limits: 'Ids containing characters other than ASCII letters and digits are judged by images/untrusted-undefined only for the characters it generates. Base paths are ASCII letters, digits, `-` and `_` segments; dot segments, percent escapes, empty segments, surrounding whitespace and non-ASCII hosts in a base are not generated.',
     },
     histories: {
@@ -269,26 +285,12 @@ oracleProperty<IdHistory, Outcome>({
             'empty options object',
         ],
         constructed: [
-            {
-                name: 'retina size',
-                enters: ['retina size'],
-                build: (base: IdHistory): IdHistory => ({ ...base, size: 'cover_big_2x' }),
-            },
-            {
-                name: 'original size',
-                enters: ['original size'],
-                build: (base: IdHistory): IdHistory => ({ ...base, size: 'original' }),
-            },
-            {
-                name: 'default format',
-                enters: ['default format'],
-                build: (base: IdHistory): IdHistory => ({ ...base, format: 'absent' }),
-            },
-            {
-                name: 'explicit format',
-                enters: ['explicit format'],
-                build: (base: IdHistory): IdHistory => ({ ...base, format: 'webp' }),
-            },
+            ...patchCases<IdHistory>([
+                ['retina size', { size: 'cover_big_2x' }],
+                ['original size', { size: 'original' }],
+                ['default format', { format: 'absent' }],
+                ['explicit format', { format: 'webp' }],
+            ]),
             {
                 name: 'longest id',
                 enters: ['longest id'],
@@ -299,61 +301,20 @@ oracleProperty<IdHistory, Outcome>({
                 enters: ['shortest id'],
                 build: (base: IdHistory): IdHistory => ({ ...base, id: base.id.slice(0, 1) }),
             },
-            {
-                name: 'base written in upper case',
-                enters: ['custom base', 'base written in upper case'],
-                build: (history: IdHistory): IdHistory => ({
-                    ...history,
-                    base: {
-                        ...history.base,
-                        spelling: 'custom',
-                        host: 'cdn.example.com',
-                        upperScheme: true,
-                        hostCase: 0xfffff,
-                    },
-                }),
-            },
-            {
-                name: 'base with a default port',
-                enters: ['custom base', 'base with a default port'],
-                build: (history: IdHistory): IdHistory => ({
-                    ...history,
-                    base: { ...history.base, spelling: 'custom', port: 'default' },
-                }),
-            },
-            {
-                name: 'base with another port',
-                enters: ['custom base', 'base with another port'],
-                build: (history: IdHistory): IdHistory => ({
-                    ...history,
-                    base: { ...history.base, spelling: 'custom', port: 'other' },
-                }),
-            },
-            {
-                name: 'base with trailing slashes',
-                enters: ['custom base', 'base with trailing slashes'],
-                build: (history: IdHistory): IdHistory => ({
-                    ...history,
-                    base: { ...history.base, spelling: 'custom', path: '/Img/v1', trailing: 2 },
-                }),
-            },
-            {
-                name: 'base without a path',
-                enters: ['custom base', 'base without a path'],
-                build: (history: IdHistory): IdHistory => ({
-                    ...history,
-                    base: { ...history.base, spelling: 'custom', path: '', trailing: 1 },
-                }),
-            },
-            {
-                name: 'empty options object',
-                enters: ['default format', 'empty options object'],
-                build: (history: IdHistory): IdHistory => ({
-                    ...history,
-                    format: 'absent',
-                    base: { ...history.base, spelling: 'absent', emptyObject: true },
-                }),
-            },
+            idBaseCase('base written in upper case', {
+                spelling: 'custom',
+                host: 'cdn.example.com',
+                upperScheme: true,
+                hostCase: 0xfffff,
+            }),
+            idBaseCase('base with a default port', { spelling: 'custom', port: 'default' }),
+            idBaseCase('base with another port', { spelling: 'custom', port: 'other' }),
+            idBaseCase('base with trailing slashes', { spelling: 'custom', path: '/Img/v1', trailing: 2 }),
+            idBaseCase('base without a path', { spelling: 'custom', path: '', trailing: 1 }),
+            idBaseCase('empty options object', { spelling: 'absent', emptyObject: true }, [
+                'default format',
+                'empty options object',
+            ]),
         ],
     },
     reached: (plan) => {
@@ -440,6 +401,21 @@ type UrlHistory = {
 const isUnderBase = (plan: { readonly ref: RefParts; readonly base: BaseParts }): boolean =>
     plan.ref.under === 'base' && isCustom(plan.base)
 
+const urlCase = (
+    name: string,
+    refPatch: Partial<RefParts>,
+    extra: Partial<Pick<UrlHistory, 'format'> & { base: Partial<BaseParts> }> = {},
+) => ({
+    name,
+    enters: [name],
+    build: (history: UrlHistory): UrlHistory => ({
+        ...history,
+        ref: { ...history.ref, ...refPatch },
+        ...(extra.format === undefined ? {} : { format: extra.format }),
+        ...(extra.base === undefined ? {} : { base: { ...history.base, ...extra.base } }),
+    }),
+})
+
 oracleProperty<UrlHistory, Outcome>({
     id: 'images/url-replaces-size',
     owns: ['src/images.ts'],
@@ -447,7 +423,7 @@ oracleProperty<UrlHistory, Outcome>({
         statement:
             "For every IGDB image URL `<https:|http:|>//images.igdb.com/igdb/image/upload/t_<documented size>/<image_id>.<jpg|png|webp>` (scheme, host and extension in any letter case, the host optionally with its scheme's default port), for every URL written as a custom baseURL followed by `/t_<documented size>/<image_id>.<ext>` (the base's scheme, protocol-relative when it is https:, its host in any letter case, its port, its path), every documented size and every valid format option, igdbImageUrl(url, size, { format, baseURL }) returns the same URL as igdbImageUrl(image_id, size, { format, baseURL }): the source URL's size and extension are both replaced.",
         authority:
-            'README.md "Image URLs" ("replaces the size"); JSDoc of igdbImageUrl ("an existing IGDB image URL ... or a URL matching options.baseURL, whose size is replaced"); tests/images.test.ts "replaces the size of an existing IGDB image URL", "supports a custom baseURL" and "normalizes uppercase host, default port, and uppercase extensions".',
+            'README.md "Image URLs" ("replaces the size"); JSDoc of igdbImageUrl ("an existing IGDB image URL ... or a URL matching options.baseURL, whose size is replaced").',
         limits: "Source URLs whose t_ segment is not a documented size or is written `T_`, and source URLs with a '.jpeg' extension, are not generated: no documentation or test decides them.",
     },
     histories: {
@@ -471,84 +447,32 @@ oracleProperty<UrlHistory, Outcome>({
             'URL under the custom base',
         ],
         constructed: [
-            {
-                name: 'protocol-relative URL',
-                enters: ['protocol-relative URL'],
-                build: (history: UrlHistory): UrlHistory => ({
-                    ...history,
-                    ref: { ...history.ref, under: 'cdn', scheme: '' },
-                }),
-            },
-            {
-                name: 'https URL',
-                enters: ['https URL'],
-                build: (history: UrlHistory): UrlHistory => ({
-                    ...history,
-                    ref: { ...history.ref, under: 'cdn', scheme: 'https:' },
-                }),
-            },
-            {
-                name: 'http URL',
-                enters: ['http URL'],
-                build: (history: UrlHistory): UrlHistory => ({
-                    ...history,
-                    ref: { ...history.ref, under: 'cdn', scheme: 'http:' },
-                }),
-            },
-            {
-                name: 'extension replaced by default',
-                enters: ['extension replaced by default'],
-                build: (history: UrlHistory): UrlHistory => ({
-                    ...history,
-                    ref: { ...history.ref, extension: 'png' },
-                    format: 'absent',
-                }),
-            },
+            urlCase('protocol-relative URL', { under: 'cdn', scheme: '' }),
+            urlCase('https URL', { under: 'cdn', scheme: 'https:' }),
+            urlCase('http URL', { under: 'cdn', scheme: 'http:' }),
+            urlCase('extension replaced by default', { extension: 'png' }, { format: 'absent' }),
             {
                 name: 'size kept',
                 enters: ['size kept'],
                 build: (history: UrlHistory): UrlHistory => ({ ...history, size: history.ref.sourceSize }),
             },
-            {
-                name: 'written in upper case',
-                enters: ['written in upper case'],
-                build: (history: UrlHistory): UrlHistory => ({
-                    ...history,
-                    ref: {
-                        ...history.ref,
-                        upperScheme: true,
-                        hostCase: 0xfffff,
-                        upperExtension: true,
-                        scheme: 'https:',
-                    },
-                }),
-            },
-            {
-                name: 'default port',
-                enters: ['default port'],
-                build: (history: UrlHistory): UrlHistory => ({
-                    ...history,
-                    ref: { ...history.ref, under: 'cdn', defaultPort: true },
-                }),
-            },
-            {
-                name: 'IGDB URL with a custom base',
-                enters: ['IGDB URL with a custom base'],
-                build: (history: UrlHistory): UrlHistory => ({
-                    ...history,
-                    ref: { ...history.ref, under: 'cdn' },
-                    base: { ...history.base, spelling: 'custom', host: 'cdn.example.com' },
-                }),
-            },
-            {
-                name: 'URL under the custom base',
-                enters: ['URL under the custom base'],
-                build: (history: UrlHistory): UrlHistory => ({
-                    ...history,
-                    ref: { ...history.ref, under: 'base' },
-                    base: { ...history.base, spelling: 'custom', host: 'cdn.example.com', path: '/Img/v1' },
-                }),
-            },
+            urlCase('written in upper case', {
+                upperScheme: true,
+                hostCase: 0xfffff,
+                upperExtension: true,
+                scheme: 'https:',
+            }),
+            urlCase('default port', { under: 'cdn', defaultPort: true }),
+            urlCase(
+                'IGDB URL with a custom base',
+                { under: 'cdn' },
+                { base: { spelling: 'custom', host: 'cdn.example.com' } },
+            ),
+            urlCase(
+                'URL under the custom base',
+                { under: 'base' },
+                { base: { spelling: 'custom', host: 'cdn.example.com', path: '/Img/v1' } },
+            ),
         ],
     },
     reached: (plan) => {
@@ -591,24 +515,9 @@ oracleProperty<UrlHistory, Outcome>({
                     returned: expectedUrl(plan.base, plan.size, plan.ref.id, plan.ref.extension as FormatChoice),
                 }),
         },
-        {
-            name: 'protocol-relative URL rejected',
-            law: 'images/url-replaces-size',
-            history: { constructed: 'protocol-relative URL' },
-            corrupt: (trace) => replaceResult(trace, { returned: undefined }),
-        },
-        {
-            name: 'letter case not normalized',
-            law: 'images/url-replaces-size',
-            history: { constructed: 'written in upper case' },
-            corrupt: (trace) => replaceResult(trace, { returned: undefined }),
-        },
-        {
-            name: 'URL under the base rejected',
-            law: 'images/url-replaces-size',
-            history: { constructed: 'URL under the custom base' },
-            corrupt: (trace) => replaceResult(trace, { returned: undefined }),
-        },
+        rejectedAsUndefined('protocol-relative URL rejected', 'images/url-replaces-size', 'protocol-relative URL'),
+        rejectedAsUndefined('letter case not normalized', 'images/url-replaces-size', 'written in upper case'),
+        rejectedAsUndefined('URL under the base rejected', 'images/url-replaces-size', 'URL under the custom base'),
     ],
 })
 
@@ -667,7 +576,6 @@ type UntrustedHistory = {
     readonly format: FormatChoice
 }
 
-const pick = <T>(list: readonly T[], choice: number): T => list[choice % list.length] as T
 const insertAt = (text: string, position: number, inserted: string): string => {
     const at = position % (text.length + 1)
     return `${text.slice(0, at)}${inserted}${text.slice(at)}`
@@ -758,7 +666,7 @@ oracleProperty<UntrustedHistory, Outcome>({
         statement:
             'For every documented size, valid format and base URL option, igdbImageUrl returns undefined when the reference is null, undefined, not a string, empty, or a string that is neither a 1-64 character ASCII alphanumeric image_id nor, exactly as written, an IGDB image URL or a URL under the given base with nothing after its extension: one with whitespace or a control character anywhere, a path or a dot segment, a query string or fragment, an extension on a bare id, 65 or more characters, another host or scheme, a URL under a base the call does not give or under the base with another scheme or path, or text that a URL parser would have to repair (missing or extra slashes, a percent-encoded or full-width host, credentials, a port with a leading zero).',
         authority:
-            'JSDoc of igdbImageUrl in src/images.ts ("Returns undefined for null, undefined, and values that are not a valid image_id or matching image URL, so missing or untrusted values never produce a URL"); README.md "Image URLs" ("Returns undefined for ... unrecognized inputs"); tests/images.test.ts "returns undefined for missing, malformed, or foreign values" (\' co1wyy\', \'co1wyy\\n\', \'../co1wyy\', a `..` segment, a query string, a foreign host or scheme); the maintainer approved this law with whitespace in it (2026-12-08).',
+            'JSDoc of igdbImageUrl in src/images.ts ("Returns undefined for null, undefined, and values that are not a valid image_id or matching image URL, so missing or untrusted values never produce a URL"); README.md "Image URLs" ("Returns undefined for ... unrecognized inputs"); the maintainer approved this law with whitespace in it (2026-12-08).',
         limits: 'The inserted characters are the listed whitespace, control and separator characters; ids with -, _ or non-ASCII letters are not generated because nothing decides them.',
     },
     histories: {
@@ -777,32 +685,19 @@ oracleProperty<UntrustedHistory, Outcome>({
         fixedSeeds: SEEDS,
         states: [...CORRUPTIONS, 'whitespace inside a URL', 'parent segment', 'under a custom base'],
         constructed: [
-            ...CORRUPTIONS.map((corruption) => ({
-                name: corruption,
-                enters: [corruption],
-                build: (history: UntrustedHistory): UntrustedHistory => ({ ...history, corruption }),
-            })),
-            {
-                name: 'whitespace inside a URL',
-                enters: ['inserted character', 'whitespace inside a URL'],
-                build: (history: UntrustedHistory): UntrustedHistory => ({
-                    ...history,
-                    corruption: 'inserted character',
-                    onUrl: true,
-                    character: '\n',
-                    position: 60,
-                }),
-            },
-            {
-                name: 'parent segment',
-                enters: ['dot segment', 'parent segment'],
-                build: (history: UntrustedHistory): UntrustedHistory => ({
-                    ...history,
-                    corruption: 'dot segment',
-                    onUrl: true,
-                    choice: DOT_SEGMENTS.indexOf('x/%2e%2e'),
-                }),
-            },
+            ...patchCases<UntrustedHistory>(CORRUPTIONS.map((corruption) => [corruption, { corruption }])),
+            ...patchCases<UntrustedHistory>([
+                [
+                    'whitespace inside a URL',
+                    { corruption: 'inserted character', onUrl: true, character: '\n', position: 60 },
+                    ['inserted character'],
+                ],
+                [
+                    'parent segment',
+                    { corruption: 'dot segment', onUrl: true, choice: DOT_SEGMENTS.indexOf('x/%2e%2e') },
+                    ['dot segment'],
+                ],
+            ]),
             {
                 name: 'under a custom base',
                 enters: ['inserted character', 'under a custom base'],
@@ -896,7 +791,7 @@ const BASE_SPELLINGS = [
 ] as const
 const VALID_BASE_SPELLINGS: ReadonlySet<string> = new Set(['valid'])
 const mostlyValid = <T extends string>(valid: T, spellings: readonly T[]): fc.Arbitrary<T> =>
-    fc.oneof({ weight: 2, arbitrary: fc.constant(valid) }, { weight: 1, arbitrary: fc.constantFrom(...spellings) })
+    weighted([2, fc.constant(valid)], [1, fc.constantFrom(...spellings)])
 
 type ValidationHistory = {
     readonly input: (typeof INPUT_KINDS)[number]
@@ -994,7 +889,7 @@ oracleProperty<ValidationHistory, { readonly throws: boolean }>({
         statement:
             "For every reference (an image_id, an IGDB image URL, a missing value or an untrusted string), igdbImageUrl(reference, size, { format, baseURL }) throws TypeError exactly when size is not one of the documented preset strings (ten base sizes, their '_2x' variants, and 'original'; a non-string or a string-like object is never a preset), a format is given that is not 'jpg', 'png' or 'webp', or a baseURL is given that is not a non-empty absolute http: or https: URL string without credentials, query or fragment; otherwise it does not throw.",
         authority:
-            'README.md "Image URLs" ("invalid sizes, formats, or baseURL values throw TypeError"); JSDoc of igdbImageUrl ("@throws {TypeError} When size, format, or baseURL is invalid"); the public IgdbImageSize and IgdbImageFormat types in src/images.ts; tests/images.test.ts "throws TypeError for an unknown size or format" ("Size is validated even when the image is missing"), "supports a custom baseURL and rejects invalid baseURL values" and "rejects trailing ?/# in baseURL".',
+            'README.md "Image URLs" ("invalid sizes, formats, or baseURL values throw TypeError"); JSDoc of igdbImageUrl ("@throws {TypeError} When size, format, or baseURL is invalid"); the public IgdbImageSize and IgdbImageFormat types in src/images.ts.',
         limits: 'A null format or baseURL is outside IgdbImageUrlOptions and is not generated. Which rule a call with several broken options reports, and the message text, are not part of the law.',
     },
     histories: {
@@ -1023,97 +918,37 @@ oracleProperty<ValidationHistory, { readonly throws: boolean }>({
             'String object base',
             'valid size, format and base',
         ],
-        constructed: [
-            {
-                name: 'unknown size, missing reference',
-                enters: ['unknown size, missing reference'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    input: 'missing',
-                    sizeSpelling: 't_ prefix',
-                    formatSpelling: 'valid',
-                    baseSpelling: 'valid',
-                }),
-            },
-            {
-                name: 'unknown format',
-                enters: ['unknown format'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    sizeSpelling: 'documented',
-                    formatSpelling: 'jpeg',
-                    baseSpelling: 'valid',
-                }),
-            },
-            {
-                name: 'invalid base, missing reference',
-                enters: ['invalid base, missing reference', 'invalid base only'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    input: 'missing',
-                    sizeSpelling: 'documented',
-                    formatSpelling: 'valid',
-                    baseSpelling: 'empty query',
-                }),
-            },
-            {
-                name: 'invalid base only',
-                enters: ['invalid base only'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    input: 'id',
-                    sizeSpelling: 'documented',
-                    formatSpelling: 'valid',
-                    baseSpelling: 'user only',
-                }),
-            },
-            {
-                name: 'prototype-named size',
-                enters: ['prototype-named size'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    sizeSpelling: 'prototype key',
-                }),
-            },
-            {
-                name: 'non-string size',
-                enters: ['non-string size'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    sizeSpelling: 'not a string',
-                }),
-            },
-            {
-                name: 'string-like size',
-                enters: ['string-like size'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    sizeSpelling: 'string impersonator',
-                    formatSpelling: 'valid',
-                    baseSpelling: 'valid',
-                }),
-            },
-            {
-                name: 'String object base',
-                enters: ['invalid base only', 'String object base'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    sizeSpelling: 'documented',
-                    formatSpelling: 'valid',
-                    baseSpelling: 'String object',
-                }),
-            },
-            {
-                name: 'valid size, format and base',
-                enters: ['valid size, format and base'],
-                build: (history: ValidationHistory): ValidationHistory => ({
-                    ...history,
-                    sizeSpelling: 'documented',
-                    formatSpelling: 'valid',
-                    baseSpelling: 'valid',
-                }),
-            },
-        ],
+        constructed: patchCases<ValidationHistory>([
+            [
+                'unknown size, missing reference',
+                { input: 'missing', sizeSpelling: 't_ prefix', formatSpelling: 'valid', baseSpelling: 'valid' },
+            ],
+            ['unknown format', { sizeSpelling: 'documented', formatSpelling: 'jpeg', baseSpelling: 'valid' }],
+            [
+                'invalid base, missing reference',
+                { input: 'missing', sizeSpelling: 'documented', formatSpelling: 'valid', baseSpelling: 'empty query' },
+                ['invalid base only'],
+            ],
+            [
+                'invalid base only',
+                { input: 'id', sizeSpelling: 'documented', formatSpelling: 'valid', baseSpelling: 'user only' },
+            ],
+            ['prototype-named size', { sizeSpelling: 'prototype key' }],
+            ['non-string size', { sizeSpelling: 'not a string' }],
+            [
+                'string-like size',
+                { sizeSpelling: 'string impersonator', formatSpelling: 'valid', baseSpelling: 'valid' },
+            ],
+            [
+                'String object base',
+                { sizeSpelling: 'documented', formatSpelling: 'valid', baseSpelling: 'String object' },
+                ['invalid base only'],
+            ],
+            [
+                'valid size, format and base',
+                { sizeSpelling: 'documented', formatSpelling: 'valid', baseSpelling: 'valid' },
+            ],
+        ]),
     },
     reached: (plan) => {
         const sizeKnown = isDocumentedSize(spelledSize(plan))
@@ -1151,38 +986,24 @@ oracleProperty<ValidationHistory, { readonly throws: boolean }>({
             differs(
                 'result',
                 'images/invalid-options-throw',
-                outcomes.map((outcome) => ('threw' in outcome ? outcome.threw : 'returned')),
+                outcomes.map((entry) => ('threw' in entry ? entry.threw : 'returned')),
                 [expected.throws ? 'TypeError' : 'returned'],
             ) ?? pass
         )
     },
     calibrations: [
-        {
-            name: 'size checked only when there is an image',
-            law: 'images/invalid-options-throw',
-            history: { constructed: 'unknown size, missing reference' },
-            corrupt: (trace) => replaceResult(trace, { returned: undefined }),
-        },
-        {
-            // A guard that only asks whether the value behaves like a preset string.
-            name: 'string-like size accepted',
-            law: 'images/invalid-options-throw',
-            history: { constructed: 'string-like size' },
-            corrupt: (trace) => replaceResult(trace, { returned: undefined }),
-        },
-        {
-            name: 'base checked only when there is an image',
-            law: 'images/invalid-options-throw',
-            history: { constructed: 'invalid base, missing reference' },
-            corrupt: (trace) => replaceResult(trace, { returned: undefined }),
-        },
-        {
-            // A guard that only asks whether the base behaves like a URL string.
-            name: 'String object base accepted',
-            law: 'images/invalid-options-throw',
-            history: { constructed: 'String object base' },
-            corrupt: (trace) => replaceResult(trace, { returned: undefined }),
-        },
+        rejectedAsUndefined(
+            'size checked only when there is an image',
+            'images/invalid-options-throw',
+            'unknown size, missing reference',
+        ),
+        rejectedAsUndefined('string-like size accepted', 'images/invalid-options-throw', 'string-like size'),
+        rejectedAsUndefined(
+            'base checked only when there is an image',
+            'images/invalid-options-throw',
+            'invalid base, missing reference',
+        ),
+        rejectedAsUndefined('String object base accepted', 'images/invalid-options-throw', 'String object base'),
         {
             name: 'wrong error class',
             law: 'images/invalid-options-throw',
