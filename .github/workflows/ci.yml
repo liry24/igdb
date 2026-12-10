@@ -72,6 +72,8 @@ jobs:
                   persist-credentials: false
             - uses: ./.github/actions/setup
             - run: upm run test
+            # The oracle files run in this job, so the gate's fixed list of blocking jobs (tests/release.test.ts) covers them.
+            - run: upm run test:oracles
 
     test-consumer:
         permissions:
