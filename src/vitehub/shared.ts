@@ -27,15 +27,16 @@ export function isTokenCache(value: unknown): value is IgdbTokenCache {
 
 /** @internal */
 export function isValidHeaderString(value: unknown): value is string {
-    return typeof value === 'string' && value.trim().length > 0 && !/[\r\n]/.test(value)
+    return typeof value === 'string' && value.trim() !== '' && !/[\r\n]/.test(value)
 }
 
-/** @internal */
+/**
+ * @internal Add `key` to `map`, first dropping the entry added earliest when `map` already holds `maxSize`.
+ * Precondition: `key` is not in `map`. Every caller has just looked it up and missed, so a full map
+ * always has an oldest key, and setting a key that is present would drop a live entry for nothing.
+ */
 export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, maxSize: number): V {
-    if (!map.has(key) && map.size >= maxSize) {
-        const oldestKey = map.keys().next().value
-        if (oldestKey !== undefined) map.delete(oldestKey)
-    }
+    if (map.size >= maxSize) map.delete(map.keys().next().value!)
     map.set(key, value)
     return value
 }

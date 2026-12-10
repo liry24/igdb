@@ -29,7 +29,8 @@ function normalizeSourceNames(value: string | readonly string[] | undefined, fal
  */
 export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
     const optional = options.optional ?? true
-    const includeEmulator = options.emulator ?? options.sources?.emulator !== undefined
+    const emulatorSource = options.sources?.emulator
+    const includeEmulator = options.emulator ?? emulatorSource !== undefined
     const clientIdNames = normalizeSourceNames(options.sources?.clientId, ['TWITCH_CLIENT_ID', 'IGDB_CLIENT_ID'])
     const clientSecretNames = normalizeSourceNames(options.sources?.clientSecret, [
         'TWITCH_CLIENT_SECRET',
@@ -51,8 +52,8 @@ export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
         }),
     }
 
-    if (includeEmulator || options.sources?.emulator !== undefined) {
-        const emulatorNames = normalizeSourceNames(options.sources?.emulator, ['IGDB_USE_EMULATOR'])
+    if (includeEmulator || emulatorSource !== undefined) {
+        const emulatorNames = normalizeSourceNames(emulatorSource, ['IGDB_USE_EMULATOR'])
         if (includeEmulator) {
             declarations.emulator = env.boolean({
                 description: 'Force the in-memory IGDB emulator on or off.',
@@ -73,32 +74,30 @@ function unsealSecret(value: unknown): string | undefined {
     return normalizeStringField(isSecretLike(value) ? value.unseal() : value)
 }
 
-function readEnvGroup(options: ViteHubIgdbOptions): {
-    readonly group: Record<string, unknown> | undefined
-    readonly envKey: string | undefined
-} {
-    if (typeof options.env === 'function') {
-        const resolved: unknown = options.env()
-        return { group: isRecord(resolved) ? resolved : undefined, envKey: undefined }
-    }
-    if (typeof options.env === 'object' && options.env !== null) {
-        const raw: unknown = options.env
-        return { group: isRecord(raw) ? raw : undefined, envKey: undefined }
-    }
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+    return isRecord(value) ? value : undefined
+}
 
-    const envKey = typeof options.env === 'string' ? options.env : 'igdb'
+// The env group, and its Server Env name when it is read from Server Env.
+function readEnvGroup(options: ViteHubIgdbOptions): {
+    readonly group?: Record<string, unknown> | undefined
+    readonly envKey?: string
+} {
+    const source = options.env
+    if (typeof source === 'function') return { group: asRecord(source()) }
+    if (typeof source === 'object' && source !== null) return { group: asRecord(source) }
+
+    const envKey = typeof source === 'string' ? source : 'igdb'
     let serverEnv: unknown
     try {
         serverEnv = useServerEnv()
     } catch (error) {
         // Only ENV_NOT_GENERATED (no vitehub() Env registry, e.g. standalone unit tests) counts as unconfigured.
         // Any other Server Env error, such as ENV_REQUIRED_MISSING from another group, is thrown as ViteHub intends.
-        if (isRecord(error) && Reflect.get(error, 'code') === 'ENV_NOT_GENERATED') return { group: undefined, envKey }
+        if (isRecord(error) && Reflect.get(error, 'code') === 'ENV_NOT_GENERATED') return { envKey }
         throw error
     }
-    if (!isRecord(serverEnv)) return { group: undefined, envKey }
-    const group: unknown = Reflect.get(serverEnv, envKey)
-    return { group: isRecord(group) ? group : undefined, envKey }
+    return { group: isRecord(serverEnv) ? asRecord(Reflect.get(serverEnv, envKey)) : undefined, envKey }
 }
 
 /** @internal */
@@ -106,17 +105,15 @@ export interface ResolvedIgdbConfiguration {
     readonly clientId: string | undefined
     readonly clientSecret: string | undefined
     readonly accessToken: string | undefined
-    readonly emulatorFlag: boolean | undefined
-    readonly envKey: string | undefined
+    /** The env group's boolean `emulator` field; absent when explicit credentials skip the env group. */
+    readonly emulatorFlag?: boolean | undefined
+    /** The Server Env group name; absent when the env group is not read from Server Env. */
+    readonly envKey?: string | undefined
 }
 
 /** @internal */
 export function resolveIgdbConfiguration(options: ViteHubIgdbOptions): ResolvedIgdbConfiguration {
-    if (
-        options.emulator === false &&
-        options.clientId !== undefined &&
-        (options.clientSecret !== undefined || options.accessToken !== undefined)
-    ) {
+    if (options.emulator === false) {
         const explicitClientId = normalizeStringField(options.clientId)
         const explicitClientSecret = unsealSecret(options.clientSecret)
         const explicitAccessToken = unsealSecret(options.accessToken)
@@ -124,13 +121,7 @@ export function resolveIgdbConfiguration(options: ViteHubIgdbOptions): ResolvedI
             explicitClientId !== undefined &&
             (explicitClientSecret !== undefined || explicitAccessToken !== undefined)
         ) {
-            return {
-                clientId: explicitClientId,
-                clientSecret: explicitClientSecret,
-                accessToken: explicitAccessToken,
-                emulatorFlag: undefined,
-                envKey: undefined,
-            }
+            return { clientId: explicitClientId, clientSecret: explicitClientSecret, accessToken: explicitAccessToken }
         }
     }
 

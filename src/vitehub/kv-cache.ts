@@ -16,15 +16,15 @@ function isPromiseLike<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
     )
 }
 
+function isLiveExpiry(expiresAt: unknown): boolean {
+    return typeof expiresAt === 'number' && Number.isFinite(expiresAt) && expiresAt > Date.now()
+}
+
 function isValidToken(value: unknown): value is IgdbToken {
-    if (!isRecord(value)) return false
-    const accessToken: unknown = Reflect.get(value, 'accessToken')
-    const expiresAt: unknown = Reflect.get(value, 'expiresAt')
     return (
-        isValidHeaderString(accessToken) &&
-        typeof expiresAt === 'number' &&
-        Number.isFinite(expiresAt) &&
-        expiresAt > Date.now()
+        isRecord(value) &&
+        isValidHeaderString(Reflect.get(value, 'accessToken')) &&
+        isLiveExpiry(Reflect.get(value, 'expiresAt'))
     )
 }
 
@@ -34,7 +34,8 @@ function getOrCreateBoundedCache(map: Map<string, IgdbTokenCache>, key: string):
 
 function resolveL1Cache(
     memoryOption: boolean | IgdbTokenCache | undefined,
-    kvOption: ViteHubKvLike | string | undefined,
+    kvHandle: ViteHubKvLike | undefined,
+    kvName: string | undefined,
     prefix: string,
 ): IgdbTokenCache | undefined {
     if (memoryOption === false) return undefined
@@ -44,15 +45,15 @@ function resolveL1Cache(
         }
         return memoryOption
     }
-    if (isKvLike(kvOption)) {
-        let perHandle = customHandleL1Caches.get(kvOption)
+    if (kvHandle !== undefined) {
+        let perHandle = customHandleL1Caches.get(kvHandle)
         if (!perHandle) {
             perHandle = new Map()
-            customHandleL1Caches.set(kvOption, perHandle)
+            customHandleL1Caches.set(kvHandle, perHandle)
         }
         return getOrCreateBoundedCache(perHandle, prefix)
     }
-    const storeKey = typeof kvOption === 'string' ? `store:${kvOption}` : 'default'
+    const storeKey = kvName !== undefined ? `store:${kvName}` : 'default'
     return getOrCreateBoundedCache(namedL1Caches, `${storeKey}\0${prefix}`)
 }
 
@@ -66,7 +67,7 @@ function validatePrefix(prefix: string | undefined): string {
 
 function validateMinTtlSeconds(value: number | undefined): number {
     if (value === undefined) return DEFAULT_MIN_TTL_SECONDS
-    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    if (!Number.isFinite(value) || value <= 0) {
         throw new TypeError('minTtlSeconds must be a positive finite number.')
     }
     return value
@@ -83,23 +84,30 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
     const onError = options.onError
 
     const kvOption = options.kv
-    if (kvOption !== undefined && typeof kvOption !== 'string' && !isKvLike(kvOption)) {
+    const kvHandle = isKvLike(kvOption) ? kvOption : undefined
+    if (kvOption !== undefined && typeof kvOption !== 'string' && kvHandle === undefined) {
         throw new TypeError('kv must be a store name string or a vite-hub/kv storage instance.')
     }
     if (typeof kvOption === 'string' && !kvOption.trim()) {
         throw new TypeError('kv store name must be a non-empty string.')
     }
 
-    const l1 = resolveL1Cache(options.memory, kvOption, prefix)
-    let resolvedStore: ViteHubKvLike | undefined = isKvLike(kvOption) ? kvOption : undefined
+    const l1 = resolveL1Cache(options.memory, kvHandle, typeof kvOption === 'string' ? kvOption : undefined, prefix)
+    let resolvedStore: ViteHubKvLike | undefined = kvHandle
+    // Operations that start together share one opening; the next operation after a failed opening tries again.
+    let opening: Promise<ViteHubKvLike> | undefined
 
-    async function getStore(): Promise<ViteHubKvLike> {
+    function getStore(): ViteHubKvLike | Promise<ViteHubKvLike> {
         if (resolvedStore) return resolvedStore
-        const mod = await import('vite-hub/kv')
-        if (resolvedStore) return resolvedStore
-        const handle: ViteHubKvLike = typeof kvOption === 'string' ? mod.kv.store(kvOption) : mod.kv
-        resolvedStore = handle
-        return handle
+        opening ??= import('vite-hub/kv')
+            .then((mod) => {
+                resolvedStore = typeof kvOption === 'string' ? mod.kv.store(kvOption) : mod.kv
+                return resolvedStore
+            })
+            .finally(() => {
+                opening = undefined
+            })
+        return opening
     }
 
     function handleKvError(error: unknown, operation: 'get' | 'set' | 'delete'): void {
@@ -113,18 +121,20 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
         operation: 'get' | 'set' | 'delete',
         fn: (store: ViteHubKvLike) => Promise<readonly [unknown, T?]>,
     ): Promise<T | undefined> {
+        // A failure is reported once: one the store throws, or one it answers with.
+        let answer: readonly [unknown, T?]
         try {
-            const store = await getStore()
-            const [error, value] = await fn(store)
-            if (error !== undefined && error !== null) {
-                handleKvError(error, operation)
-                return undefined
-            }
-            return value
+            answer = await fn(await getStore())
         } catch (error) {
             handleKvError(error, operation)
             return undefined
         }
+        const [error, value] = answer
+        if (error !== undefined && error !== null) {
+            handleKvError(error, operation)
+            return undefined
+        }
+        return value
     }
 
     async function getFromKv(fullKey: string): Promise<IgdbToken | undefined> {
