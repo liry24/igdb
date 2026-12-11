@@ -210,6 +210,7 @@ function numericComparison<E extends Endpoint>(
 }
 
 /** Compare a scalar field with a value of the same type. */
+/* @__NO_SIDE_EFFECTS__ */
 export function eq<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value>,
     value: NoInfer<Value>,
@@ -217,6 +218,7 @@ export function eq<E extends Endpoint, Value extends Scalar>(
     return comparison(field, '=', value)
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function ne<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value>,
     value: NoInfer<Value>,
@@ -225,6 +227,7 @@ export function ne<E extends Endpoint, Value extends Scalar>(
 }
 
 /** Numeric comparisons also support numeric paths through a many relation. */
+/* @__NO_SIDE_EFFECTS__ */
 export function gt<E extends Endpoint, Value extends number>(
     field: FieldRef<E, Value, boolean>,
     value: NoInfer<Value>,
@@ -232,6 +235,7 @@ export function gt<E extends Endpoint, Value extends number>(
     return numericComparison(field, '>', value)
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function gte<E extends Endpoint, Value extends number>(
     field: FieldRef<E, Value, boolean>,
     value: NoInfer<Value>,
@@ -239,6 +243,7 @@ export function gte<E extends Endpoint, Value extends number>(
     return numericComparison(field, '>=', value)
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function lt<E extends Endpoint, Value extends number>(
     field: FieldRef<E, Value, boolean>,
     value: NoInfer<Value>,
@@ -246,6 +251,7 @@ export function lt<E extends Endpoint, Value extends number>(
     return numericComparison(field, '<', value)
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function lte<E extends Endpoint, Value extends number>(
     field: FieldRef<E, Value, boolean>,
     value: NoInfer<Value>,
@@ -291,6 +297,7 @@ function combine<E extends Endpoint>(
 }
 
 /** Undefined conditions are omitted; an empty conjunction is undefined. */
+/* @__NO_SIDE_EFFECTS__ */
 export function and<E extends Endpoint>(
     ...conditions: readonly (Predicate<E> | undefined)[]
 ): Predicate<E> | undefined {
@@ -298,6 +305,7 @@ export function and<E extends Endpoint>(
 }
 
 /** Undefined conditions are omitted; an empty disjunction is undefined. */
+/* @__NO_SIDE_EFFECTS__ */
 export function or<E extends Endpoint>(...conditions: readonly (Predicate<E> | undefined)[]): Predicate<E> | undefined {
     return combine('|', conditions)
 }
@@ -352,6 +360,7 @@ function stringMatch<E extends Endpoint>(
  * ```
  * @see https://api-docs.igdb.com/#filters
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function ieq<E extends Endpoint>(field: FieldRef<E, string, boolean>, value: string): Predicate<E> {
     return stringMatch(field, 'exact', value, false)
 }
@@ -370,6 +379,7 @@ export function ieq<E extends Endpoint>(field: FieldRef<E, string, boolean>, val
  * ```
  * @see https://api-docs.igdb.com/#filters
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function startsWith<E extends Endpoint>(
     field: FieldRef<E, string, boolean>,
     value: string,
@@ -392,6 +402,7 @@ export function startsWith<E extends Endpoint>(
  * ```
  * @see https://api-docs.igdb.com/#filters
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function endsWith<E extends Endpoint>(
     field: FieldRef<E, string, boolean>,
     value: string,
@@ -414,6 +425,7 @@ export function endsWith<E extends Endpoint>(
  * ```
  * @see https://api-docs.igdb.com/#filters
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function contains<E extends Endpoint>(
     field: FieldRef<E, string, boolean>,
     value: string,
@@ -457,6 +469,7 @@ function listComparison<E extends Endpoint>(
 }
 
 /** Scalar membership. An empty list matches no records. */
+/* @__NO_SIDE_EFFECTS__ */
 export function inArray<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value>,
     values: readonly NoInfer<Value>[],
@@ -465,6 +478,7 @@ export function inArray<E extends Endpoint, Value extends Scalar>(
 }
 
 /** Scalar non-membership. An empty list matches every record. */
+/* @__NO_SIDE_EFFECTS__ */
 export function notInArray<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value>,
     values: readonly NoInfer<Value>[],
@@ -472,6 +486,7 @@ export function notInArray<E extends Endpoint, Value extends Scalar>(
     return listComparison(field, 'notIn', '!=', values, '(', true)
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function isNull<E extends Endpoint>(field: FieldRef<E, unknown, boolean>): Predicate<E> {
     const reference = getReference(field)
     return predicate<E>(reference.endpoint, `${reference.path} = null`, {
@@ -480,6 +495,7 @@ export function isNull<E extends Endpoint>(field: FieldRef<E, unknown, boolean>)
     })
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function isNotNull<E extends Endpoint>(field: FieldRef<E, unknown, boolean>): Predicate<E> {
     const reference = getReference(field)
     return predicate<E>(reference.endpoint, `${reference.path} != null`, {
@@ -497,6 +513,7 @@ export function arrayContains<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value, true>,
     values: readonly NoInfer<Value>[],
 ): Predicate<E>
+/* @__NO_SIDE_EFFECTS__ */
 export function arrayContains<E extends Endpoint>(
     field: FieldRef<E, unknown, boolean>,
     values: readonly Scalar[],
@@ -513,6 +530,7 @@ export function arrayOverlaps<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value, true>,
     values: readonly NoInfer<Value>[],
 ): Predicate<E>
+/* @__NO_SIDE_EFFECTS__ */
 export function arrayOverlaps<E extends Endpoint>(
     field: FieldRef<E, unknown, boolean>,
     values: readonly Scalar[],
@@ -543,6 +561,7 @@ export function arrayEquals<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value, true>,
     values: readonly NoInfer<Value>[],
 ): Predicate<E>
+/* @__NO_SIDE_EFFECTS__ */
 export function arrayEquals<E extends Endpoint>(
     field: FieldRef<E, unknown, boolean>,
     values: readonly Scalar[],
@@ -572,6 +591,7 @@ export function arrayNotContains<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value, true>,
     values: readonly NoInfer<Value>[],
 ): Predicate<E>
+/* @__NO_SIDE_EFFECTS__ */
 export function arrayNotContains<E extends Endpoint>(
     field: FieldRef<E, unknown, boolean>,
     values: readonly Scalar[],
@@ -601,6 +621,7 @@ export function arrayNotOverlaps<E extends Endpoint, Value extends Scalar>(
     field: FieldRef<E, Value, true>,
     values: readonly NoInfer<Value>[],
 ): Predicate<E>
+/* @__NO_SIDE_EFFECTS__ */
 export function arrayNotOverlaps<E extends Endpoint>(
     field: FieldRef<E, unknown, boolean>,
     values: readonly Scalar[],
@@ -620,10 +641,12 @@ function order<E extends Endpoint>(field: AnyField, direction: 'asc' | 'desc'): 
     return result as OrderExpr<E>
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function asc<E extends Endpoint>(field: FieldRef<E, Scalar, boolean>): OrderExpr<E> {
     return order<E>(field, 'asc')
 }
 
+/* @__NO_SIDE_EFFECTS__ */
 export function desc<E extends Endpoint>(field: FieldRef<E, Scalar, boolean>): OrderExpr<E> {
     return order<E>(field, 'desc')
 }

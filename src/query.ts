@@ -30,7 +30,10 @@ export interface PaginateOptions extends RequestOptions {
 
 const DEFAULT_QUERY_STATE: QueryState = /* @__PURE__ */ Object.freeze({ fields: /* @__PURE__ */ Object.freeze(['id']) })
 
-const querySnapshots = new WeakMap<object, { readonly endpoint: Endpoint; readonly state: QueryState }>()
+const querySnapshots = /* @__PURE__ */ new WeakMap<
+    object,
+    { readonly endpoint: Endpoint; readonly state: QueryState }
+>()
 
 function isSafeInt(value: unknown): value is number {
     return Number.isSafeInteger(value)

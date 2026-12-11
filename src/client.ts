@@ -50,6 +50,7 @@ export interface IgdbClient {
  * ```
  * @see https://api-docs.igdb.com/#getting-started
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function createIgdbClient(options: IgdbClientOptions): IgdbClient {
     const transport = createTransport(options)
     const client: IgdbClient = {
