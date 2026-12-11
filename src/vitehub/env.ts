@@ -27,6 +27,7 @@ function normalizeSourceNames(value: string | readonly string[] | undefined, fal
  * Declare IGDB Server Env fields for `vitehub({ env: { server: { igdb: igdbEnv() } } })`.
  * Compatible with both `vite.config.ts` and `nuxt.config.ts`.
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function igdbEnv(options: IgdbEnvOptions = {}): IgdbEnvDeclarationMap {
     const optional = options.optional ?? true
     const emulatorSource = options.sources?.emulator

@@ -63,6 +63,7 @@ function isSafeInt(value: unknown): value is number {
  * @returns `true` if both secrets match identically.
  * @see https://api-docs.igdb.com/#webhooks
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function verifyWebhookSecret(received: string | null | undefined, expected: string): boolean {
     if (typeof received !== 'string' || typeof expected !== 'string' || expected.trim() === '') {
         return false

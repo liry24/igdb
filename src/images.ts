@@ -98,6 +98,7 @@ function extractImageId(input: unknown, baseURL: string): string | undefined {
  * ```
  * @see https://api-docs.igdb.com/#images
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function igdbImageUrl(
     input: string | null | undefined,
     size: IgdbImageSize,

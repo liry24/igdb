@@ -69,6 +69,7 @@ function validateMinTtlSeconds(value: number | undefined): number {
  * Create a two-tier `IgdbTokenCache` backed by an L1 in-memory cache and L2 `vite-hub/kv`.
  * Enforces Cloudflare Workers KV's 60s minimum TTL floor and fails open on KV errors by default.
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbTokenCache {
     const prefix = validatePrefix(options.prefix)
     const minTtlSeconds = validateMinTtlSeconds(options.minTtlSeconds)

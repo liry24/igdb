@@ -152,6 +152,7 @@ function isWebhookObject(value: unknown): value is IgdbWebhook {
  * ```
  * @see https://api-docs.igdb.com/#webhooks
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function createIgdbWebhooks(client: IgdbClient): IgdbWebhooksClient {
     const internals: ClientInternals = resolveClientInternals(client)
     const { transport, isKnownEndpoint } = internals

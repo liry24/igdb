@@ -155,6 +155,7 @@ function hasDetailFields(value: object): boolean {
  * ```
  * @see https://api-docs.igdb.com/#data-dumps
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function createIgdbDumps(client: IgdbClient): IgdbDumpsClient {
     const internals: ClientInternals = resolveClientInternals(client)
     const { transport, isKnownEndpoint } = internals

@@ -680,6 +680,7 @@ export class ViteHubIgdbMultiQuery<Result extends Record<string, unknown>> imple
  * Synchronous and stateless across requests (`workerd`-safe): resolves `useServerEnv()`,
  * `SecretEnv.unseal()`, `vite-hub/kv` token caching, and emulator selection at execution time.
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function useIgdbQuery<E extends Endpoint>(endpoint: E, options: ViteHubIgdbOptions = {}): ViteHubIgdbQuery<E> {
     validateViteHubOptions(options)
     const preview = previewClient.query(endpoint)
