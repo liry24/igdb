@@ -178,6 +178,7 @@ function monotonicNow(): number {
 }
 
 /** Create a lightweight synchronous in-memory token cache safe to share across requests in workerd. */
+/* @__NO_SIDE_EFFECTS__ */
 export function createMemoryTokenCache(): IgdbTokenCache {
     const entries = new Map<string, IgdbToken>()
     return {
@@ -314,6 +315,7 @@ type RateLimiterAcquire = (budget: Deadline) => Promise<() => void>
  * Pass the returned instance to `createIgdbClient({ ..., rateLimit: createRateLimiter() })`
  * or `useIgdbQuery('games', { rateLimit: createRateLimiter() })`.
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function createRateLimiter(options?: IgdbRateLimitOptions): IgdbRateLimiter {
     if (options !== undefined && (typeof options !== 'object' || options === null || Array.isArray(options))) {
         typeError('createRateLimiter() options must be an object.')
