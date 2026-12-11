@@ -32,19 +32,11 @@ function getOrCreateBoundedCache(map: Map<string, IgdbTokenCache>, key: string):
     return map.get(key) ?? setBounded(map, key, createMemoryTokenCache(), MAX_SHARED_L1_STORES)
 }
 
-function resolveL1Cache(
-    memoryOption: boolean | IgdbTokenCache | undefined,
+function resolveSharedL1Cache(
     kvHandle: ViteHubKvLike | undefined,
     kvName: string | undefined,
     prefix: string,
-): IgdbTokenCache | undefined {
-    if (memoryOption === false) return undefined
-    if (memoryOption !== undefined && memoryOption !== true) {
-        if (!isTokenCache(memoryOption)) {
-            throw new TypeError('memory must be a boolean or an IgdbTokenCache.')
-        }
-        return memoryOption
-    }
+): IgdbTokenCache {
     if (kvHandle !== undefined) {
         let perHandle = customHandleL1Caches.get(kvHandle)
         if (!perHandle) {
@@ -92,7 +84,22 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
         throw new TypeError('kv store name must be a non-empty string.')
     }
 
-    const l1 = resolveL1Cache(options.memory, kvHandle, typeof kvOption === 'string' ? kvOption : undefined, prefix)
+    const memoryOption = options.memory
+    let resolvedL1: IgdbTokenCache | undefined
+    if (memoryOption !== undefined && typeof memoryOption !== 'boolean') {
+        if (!isTokenCache(memoryOption)) {
+            throw new TypeError('memory must be a boolean or an IgdbTokenCache.')
+        }
+        resolvedL1 = memoryOption
+    }
+    const kvName = typeof kvOption === 'string' ? kvOption : undefined
+
+    function getL1(): IgdbTokenCache | undefined {
+        if (memoryOption === false) return undefined
+        resolvedL1 ??= resolveSharedL1Cache(kvHandle, kvName, prefix)
+        return resolvedL1
+    }
+
     let resolvedStore: ViteHubKvLike | undefined = kvHandle
     // Operations that start together share one opening; the next operation after a failed opening tries again.
     let opening: Promise<ViteHubKvLike> | undefined
@@ -141,6 +148,7 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
         const raw = await runKvOp('get', (store) => store.get(fullKey))
         if (!isValidToken(raw)) return undefined
         const token: IgdbToken = { accessToken: raw.accessToken, expiresAt: raw.expiresAt }
+        const l1 = getL1()
         if (l1) await l1.set(fullKey, token)
         return token
     }
@@ -148,6 +156,7 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
     return {
         get(key: string): IgdbToken | undefined | Promise<IgdbToken | undefined> {
             const fullKey = `${prefix}${key}`
+            const l1 = getL1()
             if (l1) {
                 const rawL1 = l1.get(fullKey)
                 if (isPromiseLike(rawL1)) {
@@ -166,6 +175,7 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
 
         async set(key: string, token: IgdbToken): Promise<void> {
             const fullKey = `${prefix}${key}`
+            const l1 = getL1()
             if (l1) await l1.set(fullKey, token)
 
             const remainingSeconds = Math.floor((token.expiresAt - Date.now()) / 1000)
@@ -179,6 +189,7 @@ export function createKvTokenCache(options: KvTokenCacheOptions = {}): IgdbToken
 
         async delete(key: string): Promise<void> {
             const fullKey = `${prefix}${key}`
+            const l1 = getL1()
             if (l1) await l1.delete(fullKey)
             await runKvOp('delete', (store) => store.delete(fullKey))
         },
