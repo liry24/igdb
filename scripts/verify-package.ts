@@ -218,6 +218,7 @@ async function verify(): Promise<void> {
     const vitehubText = vitehubRuntime.toString('utf8')
     const imagesText = imagesRuntime.toString('utf8')
     const tagsText = tagsRuntime.toString('utf8')
+    const dumpsText = dumpsRuntime.toString('utf8')
     const webhooksText = webhooksRuntime.toString('utf8')
     const testingText = testingRuntime.toString('utf8')
     for (const fixtureToken of ['street-fighter-6', 'hollow-knight-silksong', 'monster-hunter-wilds', 'valorant']) {
@@ -238,6 +239,35 @@ async function verify(): Promise<void> {
         (emulatorText.match(/\/\*\s*[#@]__PURE__\s*\*\//gu)?.length ?? 0) >= 2,
         'Emulator bundle must retain /* @__PURE__ */ annotations for unused default fixture tree-shaking',
     )
+    const noSideEffectsPattern = /\/\*\s*[#@]__NO_SIDE_EFFECTS__\s*\*\//gu
+    for (const [label, text, minCount] of [
+        ['index.js', runtimeText, 26],
+        ['images.js', imagesText, 1],
+        ['tags.js', tagsText, 2],
+        ['webhooks.js', webhooksText, 2],
+        ['dumps.js', dumpsText, 1],
+        ['emulator.js', emulatorText, 1],
+        ['vitehub.js', vitehubText, 3],
+    ] as const) {
+        const count = text.match(noSideEffectsPattern)?.length ?? 0
+        assert(
+            count >= minCount,
+            `${label} must retain at least ${minCount} /* @__NO_SIDE_EFFECTS__ */ annotations (found ${count})`,
+        )
+    }
+    assert.equal(
+        testingText.match(noSideEffectsPattern)?.length ?? 0,
+        0,
+        'testing.js must not annotate global registry mutators with /* @__NO_SIDE_EFFECTS__ */',
+    )
+    for (const [entryName, contents] of entries) {
+        if (entryName.endsWith('.d.ts')) {
+            assert(
+                !contents.toString('utf8').includes('__NO_SIDE_EFFECTS__'),
+                `${entryName} must not leak __NO_SIDE_EFFECTS__ annotations`,
+            )
+        }
+    }
 
     // Consumers verify the archive hash; checkout line endings can differ across operating systems.
     if (args[0] !== '--consumer') {
