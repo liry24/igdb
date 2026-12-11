@@ -525,6 +525,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
  * Create an in-memory IGDB emulator adapter to pass into `createIgdbClient({ emulator })`.
  * Requires no Twitch credentials and performs no network requests.
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function createIgdbEmulator(options: IgdbEmulatorOptions = {}): IgdbEmulator {
     if (typeof options !== 'object' || options === null || Array.isArray(options)) {
         throw new TypeError('emulator options must be an object.')

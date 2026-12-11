@@ -53,6 +53,7 @@ const TYPES = ['theme', 'genre', 'keyword', 'game', 'player_perspective'] as con
  * ```
  * @see https://api-docs.igdb.com/#tag-numbers
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function encodeTagNumber(type: IgdbTagType | IgdbTagTypeId, id: number): number {
     let typeId: number | undefined
     if (typeof type === 'string') {
@@ -86,6 +87,7 @@ export function encodeTagNumber(type: IgdbTagType | IgdbTagTypeId, id: number): 
  * ```
  * @see https://api-docs.igdb.com/#tag-numbers
  */
+/* @__NO_SIDE_EFFECTS__ */
 export function decodeTagNumber(tagNumber: number): DecodedIgdbTagNumber {
     if (tagNumber >>> 0 !== tagNumber) {
         throw new TypeError('tagNumber must be a non-negative 32-bit integer.')
