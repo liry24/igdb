@@ -949,12 +949,16 @@ oracleProperty<KvOptionsHistory, readonly Entry[]>({
 // ---------------------------------------------------------------------------------------------------------------
 // The shared memory tiers: one per store and prefix, at most 64.
 
-type SharingHistory = { readonly prefixes: readonly number[]; readonly probe: number }
+type SharingStep = { readonly prefix: number; readonly used: boolean }
+type SharingHistory = { readonly steps: readonly SharingStep[]; readonly probe: number }
 const sharingHistory: fc.Arbitrary<SharingHistory> = fc.record({
-    prefixes: fc.array(fc.integer({ min: 0, max: 80 }), { minLength: 1, maxLength: 90 }),
+    steps: fc.array(fc.record({ prefix: fc.integer({ min: 0, max: 80 }), used: fc.boolean() }), {
+        minLength: 1,
+        maxLength: 90,
+    }),
     probe: fc.integer({ min: 0, max: 80 }),
 })
-// The tiers in creation order, the oldest given up once 64 others exist; a probe cache finds the tier of its prefix.
+// The tiers in first-use order, the oldest given up once 64 others exist; unused caches do not claim a tier.
 function sharingModel(history: SharingHistory): readonly Entry[] {
     const tiers: number[] = []
     const holding = new Set<number>()
@@ -963,9 +967,10 @@ function sharingModel(history: SharingHistory): readonly Entry[] {
         if (tiers.length >= 64) holding.delete(tiers.shift()!)
         tiers.push(prefix)
     }
-    for (const prefix of history.prefixes) {
-        touch(prefix)
-        holding.add(prefix)
+    for (const item of history.steps) {
+        if (!item.used) continue
+        touch(item.prefix)
+        holding.add(item.prefix)
     }
     touch(history.probe)
     return [['probe sees a token', holding.has(history.probe)]]
@@ -975,42 +980,70 @@ oracleProperty<SharingHistory, readonly Entry[]>({
     owns: ['src/vitehub/kv-cache.ts', 'src/vitehub/shared.ts'],
     law: {
         statement:
-            'For every sequence of createKvTokenCache({ kv: handle, prefix }) calls that each store a token, a later cache over the same handle and prefix reads it from the shared memory tier, unless 64 tiers for other prefixes of that handle were made after the one for its prefix, which is then given up.',
+            'For every sequence of createKvTokenCache({ kv: handle, prefix }) calls that either store a token or remain unused, unused caches do not allocate or evict a shared memory tier, and a later cache over the same handle and prefix reads a stored token from the shared memory tier unless 64 tiers for other prefixes of that handle were first used after the one for its prefix, which is then given up.',
         authority:
-            'JSDoc of KvTokenCacheOptions.memory ("true (default): shared bounded L1 cache per KV store and prefix"); Decision by Liry24 (GitHub liry24), 2026-12-08 (maintainer decision E3): the bound of 64 is a law.',
+            'JSDoc of KvTokenCacheOptions.memory ("true (default): shared bounded L1 cache per KV store and prefix"); Decision by Liry24 (GitHub liry24), 2026-12-08 (maintainer decision E3): the bound of 64 is a law; lazy shared L1 allocation for side-effect-free construction.',
         limits: 'Giving up the oldest tier on eviction is the current design.',
     },
     histories: {
         arbitrary: sharingHistory,
         runs: 60,
         fixedSeeds: SEEDS,
-        states: ['shared', 'given up', 'never made'],
+        states: ['shared', 'given up', 'never made', 'unused skipped'],
         constructed: [
             {
                 name: 'given up',
                 enters: ['given up'],
-                build: () => ({ prefixes: Array.from({ length: 65 }, (_, index) => index), probe: 0 }),
+                build: () => ({
+                    steps: Array.from({ length: 65 }, (_, index) => ({ prefix: index, used: true })),
+                    probe: 0,
+                }),
             },
             {
                 name: 'shared',
                 enters: ['shared'],
-                build: () => ({ prefixes: [...Array.from({ length: 64 }, (_, index) => index), 1], probe: 0 }),
+                build: () => ({
+                    steps: [
+                        ...Array.from({ length: 64 }, (_, index) => ({ prefix: index, used: true })),
+                        { prefix: 1, used: true },
+                    ],
+                    probe: 0,
+                }),
             },
-            { name: 'never made', enters: ['never made'], build: () => ({ prefixes: [1], probe: 2 }) },
+            {
+                name: 'never made',
+                enters: ['never made'],
+                build: () => ({ steps: [{ prefix: 1, used: true }], probe: 2 }),
+            },
+            {
+                name: 'unused skipped',
+                enters: ['unused skipped'],
+                build: () => ({
+                    steps: [
+                        { prefix: 0, used: true },
+                        ...Array.from({ length: 65 }, (_, index) => ({ prefix: index + 1, used: false })),
+                    ],
+                    probe: 0,
+                }),
+            },
         ],
     },
-    reached: (history) => [
-        !history.prefixes.includes(history.probe)
-            ? 'never made'
-            : (sharingModel(history)[0]![1] as boolean)
-              ? 'shared'
-              : 'given up',
-    ],
+    reached: (history) => {
+        const storedProbe = history.steps.some((item) => item.used && item.prefix === history.probe)
+        const hasUnused = history.steps.some((item) => !item.used)
+        const seesToken = sharingModel(history)[0]![1] as boolean
+        return [
+            !storedProbe ? 'never made' : seesToken ? 'shared' : 'given up',
+            ...(storedProbe && hasUnused && seesToken ? ['unused skipped'] : []),
+        ]
+    },
     model: sharingModel,
     driver: async (history, observe) => {
         const { createKvTokenCache } = await fresh<KvCacheModule>(() => import('../../src/vitehub/kv-cache.ts'))
-        for (const prefix of history.prefixes) {
-            await createKvTokenCache({ kv: noopKvHandle, prefix: `${prefix}:` }).set('k', {
+        for (const item of history.steps) {
+            const cache = createKvTokenCache({ kv: noopKvHandle, prefix: `${item.prefix}:` })
+            if (!item.used) continue
+            await cache.set('k', {
                 accessToken: 'shared',
                 expiresAt: Date.now() + 3_600_000,
             })
@@ -1025,6 +1058,12 @@ oracleProperty<SharingHistory, readonly Entry[]>({
             law: 'vitehub/shared-memory-tiers',
             history: { constructed: 'given up' },
             corrupt: (trace) => replaceAt(trace, 'probe sees a token', () => true),
+        },
+        {
+            name: 'eager unused allocation evicts',
+            law: 'vitehub/shared-memory-tiers',
+            history: { constructed: 'unused skipped' },
+            corrupt: (trace) => replaceAt(trace, 'probe sees a token', () => false),
         },
     ],
 })
