@@ -361,8 +361,7 @@ async function runCachedRounds(history: CachedHistory, observe: Observe): Promis
                         .finally(() => settled.add(at))
                 })
                 // Every caller not aborted before it starts reaches the cache before the request answers, as callers of one
-                // round do, even one that has already answered IGDB_ABORTED. Hashing the key takes real time, so the
-                // budgets are wide; the waits end long before them in practice.
+                // round do, even one that has already answered IGDB_ABORTED.
                 const reaching = each.callers.filter((caller) => caller !== 'aborted before').length
                 await turnsUntil(() => doubles.calls - callsBefore >= reaching, 5000)
                 await turnsUntil(() => requests > before || doubles.running === 0, 5000)
@@ -721,22 +720,24 @@ async function runTimeouts(history: TimeoutHistory, observe: Observe): Promise<v
             return history.kind === 'count' ? chosen.count(request) : chosen.execute(request)
         }
         let settled = false
-        const answer = (async (): Promise<unknown> => {
+        let outcome: unknown = 'pending'
+        const answer = (async (): Promise<void> => {
             try {
-                return summary((await start()) as Answer)
+                outcome = summary((await start()) as Answer)
             } catch (error) {
-                return { rejected: errorClass(error) }
+                outcome = { rejected: errorClass(error) }
             } finally {
                 settled = true
             }
         })()
-        // The clock moves to the next timer only after the real work started so far has had turns to finish.
+        // The clock moves to the next timer only after the microtasks and turns started so far have finished.
         const done = (): boolean => settled
         for (let step = 0; step < 20 && !done(); step += 1) {
-            await turnsUntil(done)
+            await turnsUntil(done, 20)
             if (!done()) await vi.advanceTimersToNextTimerAsync()
         }
-        observe('answer', await answer)
+        if (settled) await answer
+        observe('answer', outcome)
         observe('requests', requests)
         observe('cache definitions', doubles.definitions - definitionsBefore)
     })
@@ -968,20 +969,22 @@ async function transportRun(
     }
     const make = request(fetch)
     let settled = 0
-    const answers = Array.from({ length: history.requests }, async () => {
+    const results: unknown[] = Array.from({ length: history.requests }, () => 'pending')
+    const answers = Array.from({ length: history.requests }, async (_, index) => {
         try {
-            return await make()
+            results[index] = await make()
         } finally {
             settled += 1
         }
     })
-    // The clock moves to the next timer only after the real work started so far has had turns to finish.
+    // The clock moves to the next timer only after the turns started so far (including fetch's nextTurn) have finished.
     const done = (): boolean => settled === history.requests
     for (let step = 0; step < 30 && !done(); step += 1) {
-        await turnsUntil(done)
+        await turnsUntil(done, 20)
         if (!done()) await vi.advanceTimersToNextTimerAsync()
     }
-    return { sent, mostInFlight, answers: await Promise.all(answers) }
+    if (done()) await Promise.all(answers)
+    return { sent, mostInFlight, answers: results }
 }
 async function runTransport(history: TransportHistory, observe: Observe): Promise<void> {
     await withOracleClock({}, async () => {

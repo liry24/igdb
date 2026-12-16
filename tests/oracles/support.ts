@@ -53,7 +53,11 @@ export const urlOf = (input: unknown): string =>
 export const sha256Hex = (text: string): string => createHash('sha256').update(text).digest('hex')
 
 /** Synchronous WebCrypto `subtle.digest` stand-in returning an `ArrayBuffer`. */
-export const sha256Digest = async (_algorithm: unknown, data: Uint8Array): Promise<ArrayBuffer> => {
+export const sha256Digest = async (algorithm: unknown, data: Uint8Array): Promise<ArrayBuffer> => {
+    const name = typeof algorithm === 'string' ? algorithm : isRecord(algorithm) ? algorithm.name : undefined
+    if (typeof name !== 'string' || name.toUpperCase() !== 'SHA-256') {
+        throw new DOMException('Unrecognized algorithm name', 'NotSupportedError')
+    }
     const digest = createHash('sha256').update(data).digest()
     return digest.buffer.slice(digest.byteOffset, digest.byteOffset + digest.byteLength)
 }
@@ -190,12 +194,13 @@ export function replaceAt(
     return trace.map((entry) => (entry.checkpoint === checkpoint ? { checkpoint, value: value(entry.value) } : entry))
 }
 
-/** Run `fn` under a fake `@tanstack/oracles` clock with optional system epoch and `performance.now` stub. */
+/** Run `fn` under a fake `@tanstack/oracles` clock with deterministic WebCrypto SHA-256 and optional epoch / `performance.now` stub. */
 export async function withOracleClock(
     options: {
         readonly maxTimers?: number
         readonly epoch?: number
         readonly stubPerformance?: boolean
+        readonly stubCrypto?: boolean
     },
     fn: () => Promise<void> | void,
 ): Promise<void> {
@@ -203,6 +208,7 @@ export async function withOracleClock(
     try {
         if (options.epoch !== undefined) vi.setSystemTime(options.epoch)
         if (options.stubPerformance) vi.stubGlobal('performance', { now: () => Date.now() })
+        if (options.stubCrypto !== false) vi.stubGlobal('crypto', { subtle: { digest: sha256Digest } })
         await fn()
     } finally {
         vi.unstubAllGlobals()
