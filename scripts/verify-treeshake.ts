@@ -35,7 +35,14 @@ async function bundleWithSharedModule(sharedCode: string): Promise<string> {
             {
                 name: 'virtual-treeshake-check',
                 resolveId(id: string): string | null {
-                    if (id === ENTRY_SPEC || id === ENTRY_ID || id.endsWith('/virtual:entry.js')) return ENTRY_ID
+                    if (
+                        id === ENTRY_SPEC ||
+                        id === ENTRY_ID ||
+                        id.endsWith(`/${ENTRY_SPEC}`) ||
+                        id.endsWith(`\\${ENTRY_SPEC}`)
+                    ) {
+                        return ENTRY_ID
+                    }
                     if (id === SHARED_ID) return SHARED_ID
                     if (id === '@liry24/igdb') return resolve(distDir, 'index.js')
                     if (id.startsWith('@liry24/igdb/')) {
