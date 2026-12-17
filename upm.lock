@@ -7,30 +7,30 @@
       "devDependencies": {
         "@tanstack/oracles": "^0.0.7",
         "@types/node": "^26.6.12",
-        "@vite-hub/kv": "^0.13.0",
-        "fast-check": "^4",
+        "@vite-hub/kv": "^0.14.0",
+        "fast-check": "^4.11.1",
         "oxfmt": "^0.83.0",
         "oxlint": "^1.98.0",
         "taze": "^21.3.0",
         "tsdown": "^0.23.10",
         "tsrs": "7.1.0-rc.5",
         "vite": "^8.4.4",
-        "vite-hub": "^0.13.0",
+        "vite-hub": "^0.14.0",
         "vitest": "^5.1.2"
       }
     },
     "dependencies": {
       "@tanstack/oracles": "0.0.7",
       "@types/node": "26.6.12",
-      "@vite-hub/kv": "0.13.0",
-      "fast-check": "4.11.0",
+      "@vite-hub/kv": "0.14.0",
+      "fast-check": "4.11.1",
       "oxfmt": "0.83.0",
       "oxlint": "1.98.0",
       "taze": "21.3.0",
       "tsdown": "0.23.10",
       "tsrs": "7.1.0-rc.5",
       "vite": "8.4.4",
-      "vite-hub": "0.13.0",
+      "vite-hub": "0.14.0",
       "vitest": "5.1.2"
     }
   },
@@ -783,7 +783,7 @@
     "@tanstack/oracles@0.0.7": {
       "integrity": "sha512-50AswcGeqU695++Rse0XB++MUJAzAJ2yukWU0ZGwJ/8EM4IuwEjF8dNvra1fWfcYsilI8GUKMEX2Zj26fi29Tw==",
       "dependencies": {
-        "fast-check": "4.11.0",
+        "fast-check": "4.11.1",
         "vitest": "5.1.2"
       },
       "bin": {
@@ -926,8 +926,8 @@
         "valibot": "required"
       }
     },
-    "@vite-hub/bundle@0.13.0": {
-      "integrity": "sha512-gbC9FudrpJWRqqZxBjd9i4dqX+D0Jk8oVJtGWrFPGWpPg8sNZ55yRckn3WVN5y019yubow1feb+um+x6gzVnvw==",
+    "@vite-hub/bundle@0.14.0": {
+      "integrity": "sha512-2amX8jm8yl8XdGxQ6boaYskr1aNLwP/EpnuTacaeWk7AYTEhl7ic+6jXKZ3/bDoM9m4JF2nZ4UxiuRQo6LrGZw==",
       "dependencies": {
         "@valibot/to-json-schema": "1.8.1",
         "nostics": "1.4.0",
@@ -944,16 +944,16 @@
         "vite": "optional"
       }
     },
-    "@vite-hub/cli@0.13.0": {
-      "integrity": "sha512-PTfb9hM+k8hqirjQ77SFOjORy9F/RE2sgvtfXmVMZ/U2mXtqDnd2/wFJWHqTK57Nb/Kn41YPaixO4BLql+XyHA==",
+    "@vite-hub/cli@0.14.0": {
+      "integrity": "sha512-WbbR8yRL49GXkUQNVysiT0K+gEhORAVkNSL9a5rxqAbwniMyP4i87mjAkvWHYGd4rgbTXOEINS8G8/2raLWSFw==",
       "dependencies": {
-        "@babel/parser": "8.1.5",
+        "@babel/parser": "8.1.8",
         "@babel/traverse": "8.1.8",
         "@dotenvx/primitives": "4.4.0",
         "@noble/ciphers": "2.4.0",
         "@noble/hashes": "2.4.0",
         "@valibot/to-json-schema": "1.8.1",
-        "@vite-hub/runtime": "0.13.0",
+        "@vite-hub/runtime": "0.14.0",
         "birpc": "4.2.0",
         "diff": "9.0.0",
         "nostics": "1.4.0",
@@ -968,7 +968,7 @@
         "vite": "8.4.4"
       },
       "peerDependencies": {
-        "@vite-hub/forge": "0.13.0",
+        "@vite-hub/forge": "0.14.0",
         "nuxt": "^4.7.0 || >=5.0.0-0",
         "vite": ">=8.0.0"
       },
@@ -978,12 +978,12 @@
         "vite": "optional"
       }
     },
-    "@vite-hub/env@0.13.0": {
-      "integrity": "sha512-rlQqq0SFbaccK6GEa9qDppb8NP4SIkh8/uRjJqU+CyG0444lphvEd5r6oZRSz43Z2vcIz10ulpkUkiSl6ltpSQ==",
+    "@vite-hub/env@0.14.0": {
+      "integrity": "sha512-oNGUNWVaynkFAONhjXA/v4k3rkI5N5dtIJjY7bHiyM31w1+/0MW5/knhVYB3hFH2RIDnRt0Q+Qn5/6wIABSejQ==",
       "dependencies": {
         "@env-spec/parser": "0.6.3",
         "@valibot/to-json-schema": "1.8.1",
-        "@vite-hub/runtime": "0.13.0",
+        "@vite-hub/runtime": "0.14.0",
         "magic-string": "1.4.5",
         "nitro": "3.0.261103-rc",
         "nostics": "1.4.0",
@@ -993,7 +993,7 @@
         "vite": "8.4.4"
       },
       "peerDependencies": {
-        "@vite-hub/agent": "0.13.0",
+        "@vite-hub/agent": "0.14.0",
         "drizzle-orm": "1.0.0-rc.5 || 1.0.0-rc.6 || ^1.0.0",
         "nitro": "3.0.261102-rc || ^3.0.261103-rc",
         "vite": ">=8.0.0"
@@ -1005,11 +1005,11 @@
         "vite": "optional"
       }
     },
-    "@vite-hub/kv@0.13.0": {
-      "integrity": "sha512-TUwmZ9ydVVfi40SujNi1ufXIc9gekfsPDLRlxxuG5l94o7tGEpDR0U/5Dfc6qwVFstb4ftdfKWKkc3kbKHM6fQ==",
+    "@vite-hub/kv@0.14.0": {
+      "integrity": "sha512-66CG0c6y4GJCYdRREMo7TwkzyHsdMQjCDlQcwHZ//QpGnAYxAIluGbiU7OReBRbfRM/UWOF17KirPfcd2dzS3g==",
       "dependencies": {
         "@valibot/to-json-schema": "1.8.1",
-        "@vite-hub/runtime": "0.13.0",
+        "@vite-hub/runtime": "0.14.0",
         "birpc": "4.2.0",
         "defu": "6.1.7",
         "destr": "2.0.5",
@@ -1024,7 +1024,7 @@
       },
       "peerDependencies": {
         "@upstash/redis": "^1.41.1",
-        "@vite-hub/database": "0.13.0",
+        "@vite-hub/database": "0.14.0",
         "vite": ">=8.0.0"
       },
       "peers": {
@@ -1033,8 +1033,8 @@
         "vite": "optional"
       }
     },
-    "@vite-hub/runtime@0.13.0": {
-      "integrity": "sha512-AXMuiPsR7p+GGMRv9DKHzhgsH1+QMaAXuit+TpwWbmPP4yo+CpzRpEKC9M4BWQZHhSRho3JCgiCFXr1g1rPDQQ==",
+    "@vite-hub/runtime@0.14.0": {
+      "integrity": "sha512-e7q8KsfxLO+y1jTmmNNW7kQWHn+MZjVkFZZbdypkl7DatpXXB5tJkElSrQE3lZI5tiiUPCg+ef6E+La4edxdGg==",
       "dependencies": {
         "@standard-schema/spec": "1.1.0",
         "@valibot/to-json-schema": "1.8.1",
@@ -1045,11 +1045,11 @@
         "valibot": "1.6.0"
       }
     },
-    "@vite-hub/source@0.13.0": {
-      "integrity": "sha512-eDzxXY3X7wsihWBnazf3uwE+mG43JN5IkPeohJP01kqml4flKj0J0bXSLjiKgKDmrNnp8GMSZvoXK+CloFomkA==",
+    "@vite-hub/source@0.14.0": {
+      "integrity": "sha512-Z4GljP7gqauSXRRLbWonWT/Hngn9dyg9s4Wld7N8N1N+u7736ebXV2tz7lmnZ2ymIB8N610Lzp+ra2HQMgP6UA==",
       "dependencies": {
         "@standard-schema/spec": "1.1.0",
-        "@vite-hub/runtime": "0.13.0",
+        "@vite-hub/runtime": "0.14.0",
         "mrmime": "2.0.1",
         "nostics": "1.4.0",
         "ocache": "0.3.2",
@@ -1062,7 +1062,7 @@
       },
       "peerDependencies": {
         "@modelcontextprotocol/sdk": "^1.32.2",
-        "@vite-hub/forge": "0.13.0",
+        "@vite-hub/forge": "0.14.0",
         "drizzle-orm": "1.0.0-rc.5 || 1.0.0-rc.6 || ^1.0.0",
         "nitro": "3.0.261102-rc || ^3.0.261103-rc",
         "vite": ">=8.0.0",
@@ -1397,8 +1397,8 @@
     "exsolve@1.2.0": {
       "integrity": "sha512-h1pQPR9XoeSMdntRNCjyTznaume4UpfXrULBnlkZ2CUM/G5eSa+pBByGldO5uR8dxbPC+OuJXsPPNf+JZ81ADg=="
     },
-    "fast-check@4.11.0": {
-      "integrity": "sha512-V4Uc238rhQOdQlc+Gz7JG6SGBtrWnWL8d/6RyiBeCMcNKMhF6DZ0KkAVHJSyNV5r4lA0PmIpZ6iRpTVoz4qjoA==",
+    "fast-check@4.11.1": {
+      "integrity": "sha512-Kj5b8mS4aSm19XLX0jMewF+uixh57G8Uw2kE5vhjXETUuJzAQ6r3j3c3intUplKjbw4q8nq9UkBHeSHw4gw5tA==",
       "dependencies": {
         "pure-rand": "8.4.2"
       }
@@ -2244,18 +2244,18 @@
     "verkit@0.5.0": {
       "integrity": "sha512-u4J1hr6Y+C/hit34GwL3eIcUf3wngT8TlYUjK7tk0jxydKLAq3sYvifjdTDA6U3KCKRcQCQDGf/srjxfZF3l7g=="
     },
-    "vite-hub@0.13.0": {
-      "integrity": "sha512-kYwznjzBt0oOJA4wgqkrIUIuFeAis0161iJZ6oK43/iL+mvJUpvrQTgEhU69l65erwLeaB9s3QsHYLrq+Dwjkw==",
+    "vite-hub@0.14.0": {
+      "integrity": "sha512-hfI8mro9JGx+EJhiT0OJb4jKVHuaCBqWAV2gJabe4HsW76Nf5BG8yubeQ2o3eJhmgW2YSYfHEXF2u+kLA3+6fw==",
       "dependencies": {
         "@standard-schema/spec": "1.1.0",
         "@types/json-schema": "7.0.15",
         "@types/node": "24.19.5",
         "@valibot/to-json-schema": "1.8.1",
-        "@vite-hub/bundle": "0.13.0",
-        "@vite-hub/cli": "0.13.0",
-        "@vite-hub/env": "0.13.0",
-        "@vite-hub/runtime": "0.13.0",
-        "@vite-hub/source": "0.13.0",
+        "@vite-hub/bundle": "0.14.0",
+        "@vite-hub/cli": "0.14.0",
+        "@vite-hub/env": "0.14.0",
+        "@vite-hub/runtime": "0.14.0",
+        "@vite-hub/source": "0.14.0",
         "birpc": "4.2.0",
         "confbox": "0.3.2",
         "h3": "2.0.8",
@@ -2271,7 +2271,7 @@
         "valibot": "1.6.0"
       },
       "optionalDependencies": {
-        "@vite-hub/kv": "0.13.0",
+        "@vite-hub/kv": "0.14.0",
         "vite": "8.4.4",
         "vue": "3.5.47"
       },
@@ -2297,42 +2297,42 @@
         "@libsql/client": "^0.18.0",
         "@modelcontextprotocol/sdk": "^1.32.2",
         "@vercel/functions": "^3.11.3 || ^4.0.0",
-        "@vite-hub/agent": "0.13.0",
-        "@vite-hub/auth": "0.13.0",
-        "@vite-hub/blob": "0.13.0",
-        "@vite-hub/browser": "0.13.0",
-        "@vite-hub/channels": "0.13.0",
-        "@vite-hub/choices": "0.13.0",
-        "@vite-hub/cms": "0.13.0",
-        "@vite-hub/comments": "0.13.0",
-        "@vite-hub/compress": "0.13.0",
-        "@vite-hub/connections": "0.13.0",
-        "@vite-hub/content": "0.13.0",
-        "@vite-hub/daemon": "0.13.0",
-        "@vite-hub/database": "0.13.0",
-        "@vite-hub/device": "0.13.0",
-        "@vite-hub/docs": "0.13.0",
-        "@vite-hub/email": "0.13.0",
-        "@vite-hub/forge": "0.13.0",
-        "@vite-hub/forms": "0.13.0",
-        "@vite-hub/gateways": "0.13.0",
-        "@vite-hub/i18n": "0.13.0",
-        "@vite-hub/kv": "0.13.0",
-        "@vite-hub/markdown-template": "0.13.0",
-        "@vite-hub/mcp": "0.13.0",
-        "@vite-hub/presets": "0.13.0",
-        "@vite-hub/queue": "0.13.0",
-        "@vite-hub/rate-limit": "0.13.0",
-        "@vite-hub/realtime": "0.13.0",
-        "@vite-hub/sandbox": "0.13.0",
-        "@vite-hub/schedule": "0.13.0",
-        "@vite-hub/shell": "0.13.0",
-        "@vite-hub/sync": "0.13.0",
-        "@vite-hub/ui": "0.13.0",
-        "@vite-hub/web-container": "0.13.0",
-        "@vite-hub/webhooks": "0.13.0",
-        "@vite-hub/workflow": "0.13.0",
-        "@vite-hub/workspace": "0.13.0",
+        "@vite-hub/agent": "0.14.0",
+        "@vite-hub/auth": "0.14.0",
+        "@vite-hub/blob": "0.14.0",
+        "@vite-hub/browser": "0.14.0",
+        "@vite-hub/channels": "0.14.0",
+        "@vite-hub/choices": "0.14.0",
+        "@vite-hub/cms": "0.14.0",
+        "@vite-hub/comments": "0.14.0",
+        "@vite-hub/compress": "0.14.0",
+        "@vite-hub/connections": "0.14.0",
+        "@vite-hub/content": "0.14.0",
+        "@vite-hub/daemon": "0.14.0",
+        "@vite-hub/database": "0.14.0",
+        "@vite-hub/device": "0.14.0",
+        "@vite-hub/docs": "0.14.0",
+        "@vite-hub/email": "0.14.0",
+        "@vite-hub/forge": "0.14.0",
+        "@vite-hub/forms": "0.14.0",
+        "@vite-hub/gateways": "0.14.0",
+        "@vite-hub/i18n": "0.14.0",
+        "@vite-hub/kv": "0.14.0",
+        "@vite-hub/markdown-template": "0.14.0",
+        "@vite-hub/mcp": "0.14.0",
+        "@vite-hub/presets": "0.14.0",
+        "@vite-hub/queue": "0.14.0",
+        "@vite-hub/rate-limit": "0.14.0",
+        "@vite-hub/realtime": "0.14.0",
+        "@vite-hub/sandbox": "0.14.0",
+        "@vite-hub/schedule": "0.14.0",
+        "@vite-hub/shell": "0.14.0",
+        "@vite-hub/sync": "0.14.0",
+        "@vite-hub/ui": "0.14.0",
+        "@vite-hub/web-container": "0.14.0",
+        "@vite-hub/webhooks": "0.14.0",
+        "@vite-hub/workflow": "0.14.0",
+        "@vite-hub/workspace": "0.14.0",
         "@vitejs/plugin-vue": "^6.0.11",
         "@vueuse/core": "^14.4.0 || ^15.0.0",
         "ai": "^6.0.0 || ^7.0.0-0",
