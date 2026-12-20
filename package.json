@@ -101,7 +101,7 @@
         "tsdown": "^0.23.10",
         "tsrs": "7.1.0-rc.5",
         "vite": "^8.4.4",
-        "vite-hub": "^0.14.0",
+        "vite-hub": "^0.17.0",
         "vitest": "^5.1.2"
     },
     "peerDependencies": {
