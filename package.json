@@ -94,7 +94,7 @@
         "@tanstack/oracles": "^0.0.7",
         "@types/node": "^26.6.12",
         "@vite-hub/kv": "^0.14.0",
-        "fast-check": "^4.11.1",
+        "fast-check": "^5.0.0",
         "oxfmt": "^0.83.0",
         "oxlint": "^1.98.0",
         "taze": "^21.3.0",
